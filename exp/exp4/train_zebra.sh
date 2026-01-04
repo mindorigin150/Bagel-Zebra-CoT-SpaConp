@@ -18,7 +18,7 @@ CONDA_PATH=$SCRATCH/miniconda3
 source $CONDA_PATH/etc/profile.d/conda.sh
 conda activate bagel
 
-python occupy.py
+python $SCRATCH/occupy.py
 
 # --- 进入文件夹 ---
 cd $SCRATCH/Bagel-Zebra-CoT-SpaConp-exp4
