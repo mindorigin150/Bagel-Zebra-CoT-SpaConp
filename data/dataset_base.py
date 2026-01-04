@@ -31,6 +31,7 @@ class DataConfig:
         max_latent_size=32,
         vit_patch_size=14,
         max_num_patch_per_side=70,
+        cot_loss_weight=1.0,
     ):
         self.grouped_datasets = grouped_datasets
         self.text_cond_dropout_prob = text_cond_dropout_prob
@@ -40,6 +41,7 @@ class DataConfig:
         self.vae_cond_dropout_prob = vae_cond_dropout_prob
         self.vae_image_downsample = vae_image_downsample
         self.max_latent_size = max_latent_size
+        self.cot_loss_weight = cot_loss_weight
 
 
 class PackedDataset(torch.utils.data.IterableDataset):
@@ -467,9 +469,15 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 sequence_status['packed_text_indexes'].extend(range(curr, curr + len(shifted_text_ids)))
                 if item['loss'] == 1:
                     sequence_status['ce_loss_indexes'].extend(range(curr, curr + len(shifted_text_ids)))
-                    sequence_status['ce_loss_weights'].extend(
-                        [len2weight(len(shifted_text_ids))] * len(shifted_text_ids)
-                    )
+                    # Apply different weights based on text_type
+                    text_type = item.get('text_type', 'normal')
+                    if text_type == 'think':
+                        # Apply reduced weight for CoT tokens
+                        weight = len2weight(len(shifted_text_ids)) * self.data_config.cot_loss_weight
+                    else:
+                        # Normal weight for answer and other text
+                        weight = len2weight(len(shifted_text_ids))
+                    sequence_status['ce_loss_weights'].extend([weight] * len(shifted_text_ids))
                     sequence_status['packed_label_ids'].extend(text_ids + [self.eos_token_id])
                 curr += len(shifted_text_ids)
                 curr_split_len += len(shifted_text_ids)
@@ -479,7 +487,12 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 sequence_status['packed_text_indexes'].append(curr)
                 if item['special_token_loss'] == 1: # <|im_end|> may have loss
                     sequence_status['ce_loss_indexes'].append(curr)
-                    sequence_status['ce_loss_weights'].append(1.0)
+                    # Apply weight based on text_type for special tokens too
+                    text_type = item.get('text_type', 'normal')
+                    if text_type == 'think':
+                        sequence_status['ce_loss_weights'].append(self.data_config.cot_loss_weight)
+                    else:
+                        sequence_status['ce_loss_weights'].append(1.0)
                     sequence_status['packed_label_ids'].append(item['special_token_label'])
                 curr += 1
                 curr_split_len += 1

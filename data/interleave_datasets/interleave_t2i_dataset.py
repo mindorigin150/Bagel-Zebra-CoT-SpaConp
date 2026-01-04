@@ -18,14 +18,14 @@ class InterleavedBaseIterableDataset(DistributedIterableDataset):
         }
         return data
 
-    def _add_text(self, data, text, need_loss, enable_cfg=True, next_token_label=None):
+    def _add_text(self, data, text, need_loss, enable_cfg=True, next_token_label=None, text_type='normal'):
         text_ids = self.tokenizer.encode(text)
         data['num_tokens'] += len(text_ids)
         data['text_ids_list'].append(text_ids)
-        
+
         # If next_token_label is provided, the im_end token should predict it
         special_token_loss = 1 if next_token_label is not None else 0
-        
+
         data['sequence_plan'].append(
             {
                 'type': 'text',
@@ -33,6 +33,7 @@ class InterleavedBaseIterableDataset(DistributedIterableDataset):
                 'loss': int(need_loss),
                 'special_token_loss': special_token_loss,
                 'special_token_label': next_token_label,
+                'text_type': text_type,  # 'normal', 'think', or 'answer'
             }
         )
         return data

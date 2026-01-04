@@ -294,6 +294,10 @@ class TrainingArguments:
         default=False,
         metadata={"help": "Reweight CE loss by token importance (provided via ce_loss_weights)."}
     )
+    cot_loss_weight: float = field(
+        default=1.0,
+        metadata={"help": "Weight for CoT (think) tokens in CE loss. Set to < 1.0 to reduce supervision on reasoning process."}
+    )
     expected_num_tokens: int = field(
         default=32768,
         metadata={"help": "Soft target token count; yield the batch once it reaches or exceeds this size."}
@@ -553,6 +557,8 @@ def main():
         dataset_config.text_cond_dropout_prob = model_args.text_cond_dropout_prob
         dataset_config.vae_cond_dropout_prob = model_args.vae_cond_dropout_prob
         dataset_config.vit_cond_dropout_prob = model_args.vit_cond_dropout_prob
+    # Pass cot_loss_weight to dataset config
+    dataset_config.cot_loss_weight = training_args.cot_loss_weight
     train_dataset = PackedDataset(
         dataset_config,
         tokenizer=tokenizer,

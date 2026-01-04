@@ -218,7 +218,7 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
             if text_part.strip():
                 # Wrap reasoning text with <think></think> tokens
                 wrapped_text = f"<think>{text_part.strip()}</think>"
-                
+
                 # Determine what the im_end token should predict
                 if i < len(loaded_images):
                     # If this text part is followed by an image, predict vision_start
@@ -228,15 +228,15 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
                     next_token_label = self.im_start
                 else:
                     next_token_label = None
-                    
-                data = self._add_text(data, wrapped_text, need_loss=True, enable_cfg=True, next_token_label=next_token_label)
-            
+
+                data = self._add_text(data, wrapped_text, need_loss=True, enable_cfg=True, next_token_label=next_token_label, text_type='think')
+
             # Add image if available
             if i < len(loaded_images):
                 # Add image with both VAE and VIT processing for full capability
                 data = self._add_image(
                     data,
-                    loaded_images[i], 
+                    loaded_images[i],
                     need_loss=True,  # VAE generation loss
                     need_vae=True,   # VAE conditioning
                     need_vit=True,   # VIT understanding
@@ -244,7 +244,7 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
                 )
 
         # 5. Add final answer
-        data = self._add_text(data, final_answer, need_loss=True, enable_cfg=True)
+        data = self._add_text(data, final_answer, need_loss=True, enable_cfg=True, text_type='answer')
 
         return data
 
