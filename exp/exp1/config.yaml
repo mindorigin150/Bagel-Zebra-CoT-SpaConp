@@ -1,0 +1,17 @@
+think_trace:
+  dataset_names: 
+  - think_trace_dataset
+  jsonl_path_list: ["/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/task1_v3_train_1_after.jsonl",
+                    "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/task3_v3_train_1_after.jsonl"]
+  num_used_data: None
+  image_prefix_dir: "/scratch/by2593/project/SpaCU/interleaved_co3d_umm_v3"
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512  # VAE使用stride=16, 512/16=32 patches
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512  # ViT使用stride=14, 512/14=36 patches (匹配模型能力)
+    min_image_size: 512
+  weight: 1.0
+  is_mandatory: true
