@@ -76,7 +76,8 @@ torchrun \
   --results_dir results/ \
   --checkpoint_dir results/checkpoints_zebra_co3d_v3_exp4_task1only/ \
   --cpu_offload True \
-  --max_checkpoints 4
+  --max_checkpoints 4 \
+  --cot_loss_weight 0.1
 
 
    # bash scripts/train_zebra_co3d.sh
