@@ -236,6 +236,10 @@ class TrainingArguments:
         default=20000,
         metadata={"help": "Total number of optimizer steps to train for."}
     )
+    stop_at_step: int = field(
+        default=None,
+        metadata={"help": "Stop training at this step (for early stopping without changing LR schedule). If None, trains until total_steps."}
+    )
 
     # --- optimization & scheduler ---
     warmup_steps: int = field(
@@ -595,7 +599,8 @@ def main():
 
     # train loop
     start_time = time()
-    logger.info(f"Training for {training_args.total_steps} steps, starting at {train_step}...")
+    stop_at_step = training_args.stop_at_step if training_args.stop_at_step is not None else training_args.total_steps
+    logger.info(f"Training for {training_args.total_steps} steps (will stop at {stop_at_step}), starting at {train_step}...")
     for curr_step, data in enumerate(train_loader, start=train_step):
         data = data.cuda(device).to_dict()
         data_indexes = data.pop('batch_data_indexes', None)
@@ -734,6 +739,13 @@ def main():
                     logger.info(f"Now keeping {len(checkpoint_dirs)} checkpoints (max: {training_args.max_checkpoints})")
                 except Exception as e:
                     logger.warning(f"Failed to delete old checkpoints: {e}")
+
+            dist.barrier()
+
+        # Check if we should stop training
+        if curr_step >= stop_at_step:
+            logger.info(f"Reached stop_at_step={stop_at_step}, stopping training...")
+            break
 
     logger.info("Done!")
     if dist.get_rank() == 0:
