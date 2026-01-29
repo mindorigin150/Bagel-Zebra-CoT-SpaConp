@@ -138,6 +138,13 @@ class PackedDataset(torch.utils.data.IterableDataset):
                     else:
                         dataset_args['jsonl_path_list'].append(meta_info['jsonl_path'])
 
+                if 'json_path' in meta_info.keys():
+                    # json file (for CrossPoint-style data)
+                    if 'json_path_list' not in dataset_args.keys():
+                        dataset_args['json_path_list'] = [meta_info['json_path']]
+                    else:
+                        dataset_args['json_path_list'].append(meta_info['json_path'])
+
                 if 'image_prefix_dir' in meta_info.keys():
                     dataset_args['image_prefix_dir'] = meta_info['image_prefix_dir']
 

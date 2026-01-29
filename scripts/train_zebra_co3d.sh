@@ -1,21 +1,46 @@
 #!/bin/bash
-# Copyright 2025 Bytedance Ltd. and/or its affiliates.
-# SPDX-License-Identifier: Apache-2.0
+#SBATCH --job-name=bagel-zebra-co3d-v3
+#SBATCH --gres=gpu:7
+#SBATCH --nodes=1
+#SBATCH --tasks-per-node=1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=400GB
+#SBATCH --time=24:00:00
+#SBATCH --mail-type=ALL
+#SBATCH --mail-user=1501454486@qq.com
+#SBATCH --account=torch_pr_53_tandon_advanced
+#SBATCH --output=logs/%j.out
+#SBATCH --error=logs/%j.err
 
-# Change to the project directory
+
+# --- 激活环境 ---
+CONDA_PATH=$SCRATCH/miniconda3
+source $CONDA_PATH/etc/profile.d/conda.sh
+conda activate bagel
+
+
+# --- 进入文件夹 ---
+cd $SCRATCH/Bagel-Zebra-CoT-SpaConp
+
 
 export HF_HOME=/dev/shm/
 export PYTHONPATH=/scratch/by2593/Bagel-Zebra-CoT-SpaConp:$PYTHONPATH
-export WANDB_MODE=offline
-export WANDB_ANONYMOUS=must
+
+
+# --- wandb 设置 ---
+export WANDB_API_KEY=5f9eb48033a296787df7a7756f95005ef9c495ae
+export WANDB_MODE=online
+export WANDB_ENTITY=saberrr
+
+
 NUM_NODES=1
 NODE_RANK=0
 MASTER_ADDR=localhost
 MASTER_PORT=29500
-NPROC_PER_NODE=8
+NPROC_PER_NODE=7
 MODEL_PATH=/scratch/by2593/hf_cache/hub/models--multimodal-reasoning-lab--Bagel-Zebra-CoT/snapshots/ebce32410ee2062d073feae484ea2c6c1515fba8
 
- replace the variables with your own
+
 torchrun \
   --nnodes=$NUM_NODES \
   --node_rank=$NODE_RANK \
@@ -28,14 +53,15 @@ torchrun \
   --layer_module Qwen2MoTDecoderLayer \
   --max_latent_size 64 \
   --finetune_from_hf True \
-  --auto_resume True \
+  --auto_resume False \
+  --resume_from $MODEL_PATH \
   --resume-model-only True \
   --finetune-from-ema False \
   --log_every 1 \
   --lr 2e-5 \
   --lr_scheduler cosine \
   --min_lr 1e-6 \
-  --num_worker 1 \
+  --num_worker 8 \
   --expected_num_tokens 50000 \
   --max_num_tokens 50000 \
   --max_num_tokens_per_sample 50000 \
@@ -49,7 +75,7 @@ torchrun \
   --total_steps 5000 \
   --results_dir results/ \
   --checkpoint_dir results/checkpoints_zebra_co3d_v3/ \
-  --cpu_offload True \
+  --cpu_offload False
 
 
    # bash scripts/train_zebra_co3d.sh

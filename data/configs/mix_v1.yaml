@@ -1,0 +1,62 @@
+# v1: 由于直接 sft cot 会导致失去指令遵循能力，这里尝试混合不同种类
+# 1. 我们的数据 - 原始 cot: task1, task3 各 10k 条
+# 2. 我们的数据 - 直接QA: task1, task3 各 10k 条
+# 3. CrossPoint 的数据 - 直接QA:
+
+
+think_trace:
+  dataset_names:
+  - co3d_cot_dataset_v4
+  jsonl_path_list:
+    - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_v4/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task3_cot_v4/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task4_cot_v4/train/train_1.jsonl"
+  image_prefix_dir: "/scratch/by2593/interleaved-umm"
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+crosspoint_qa:
+  dataset_names:
+  - co3d_qa_dataset_v4
+  jsonl_path_list:
+    - "/scratch/by2593/interleaved-umm/data/questions/task1_qa_v4/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task3_qa_v4/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task4_qa_v4/train/train_1.jsonl"
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+
+
+# CrossPoint-378K: Pure QA dataset for spatial understanding (understanding-only mode)
+crosspoint_qa:
+  dataset_names:
+  - crosspoint_378k
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: false
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
