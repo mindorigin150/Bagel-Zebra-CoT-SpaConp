@@ -1,10 +1,12 @@
-# CrossPoint QA Dataset
-# 用于处理纯 QA 数据（只需要 understanding 模式，无需生成图像）
-# 数据格式：
+# Generic interleaved QA Dataset
+# 用于处理通用的图文 QA 数据（只需要 understanding 模式，无需生成图像）
+# 期望数据格式（示例）：
 # {
-#   "type": "...",
 #   "images": ["path1", "path2", ...],
-#   "messages": [{"content": "...", "role": "user"}, {"content": "...", "role": "assistant"}]
+#   "messages": [
+#       {"content": "<image>\\nQuestion text", "role": "user"},
+#       {"content": "Answer text", "role": "assistant"}
+#   ]
 # }
 
 import json
@@ -25,18 +27,17 @@ MegaByte = 2 ** 20
 PngImagePlugin.MAX_TEXT_CHUNK = MaximumDecompressedSize * MegaByte
 
 
-class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIterableDataset):
+class InterleavedQAIterableDataset(InterleavedBaseIterableDataset, DistributedIterableDataset):
     """
-    Dataset for CrossPoint-378K style QA data.
-    
+    Generic image-question-answer interleaved dataset.
+
     This dataset is designed for pure QA tasks where:
     - Input: One or more images + a question
     - Output: Text-only answer (no image generation)
     - Mode: Understanding only (no switching between understanding and generation)
-    
-    Data format:
+
+    Expected data format:
     {
-        "type": "single_spatial_understanding",
         "images": ["path/to/image.jpg"],
         "messages": [
             {"content": "<image>\\nQuestion text", "role": "user"},
@@ -44,7 +45,7 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
         ]
     }
     """
-    
+
     def __init__(
         self, 
         dataset_name, 
@@ -62,20 +63,6 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
         shuffle_seed=0,
         image_prefix_dir=None,
     ):
-        """
-        Dataset for CrossPoint-378K style QA data.
-        
-        Args:
-            dataset_name: Name of the dataset
-            transform: Transform for VAE images (not used for understanding-only)
-            tokenizer: Text tokenizer
-            vit_transform: Transform for VIT images
-            json_path_list: List of JSON file paths containing the data
-            data_dir_list: Dummy parameter for compatibility (not used)
-            num_used_data: Number of samples to use. If None or 'None', use all data.
-            image_prefix_dir: Absolute path to prepend to relative image paths
-            Other args: Standard distributed dataset args
-        """
         DistributedIterableDataset.__init__(self, dataset_name, local_rank, world_size, num_workers)
         self.transform = transform
         self.vit_transform = vit_transform  
@@ -177,11 +164,9 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
             # Interleave text and images for the question
             image_idx = 0
             for i, text_part in enumerate(text_parts):
-                print(f"[DEBUG] text_part {i}: '{text_part}', stripped: '{text_part.strip()}'")
-                # Add text if not empty
                 if text_part.strip():
-                    data = self._add_text(data, text_part.strip(), need_loss=False, enable_cfg=True)
-                    print(f"[DEBUG] After _add_text, sequence_plan: {data.get('sequence_plan', [])}")
+                    # Question text has no loss and no CFG dropout by default
+                    data = self._add_text(data, text_part.strip(), need_loss=False, enable_cfg=False)
                 
                 # Add image if this is not the last text part
                 if i < len(text_parts) - 1 and image_idx < len(loaded_images):
@@ -192,17 +177,12 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
                         need_loss=False,  # No generation loss
                         need_vae=False,   # No VAE encoding
                         need_vit=True,    # Only VIT for understanding
-                        enable_cfg=True,
+                        enable_cfg=False,
                     )
-                    print(f"[DEBUG] After _add_image, sequence_plan: {data.get('sequence_plan', [])}")
                     image_idx += 1
             
-            # Add assistant answer with loss
-            data = self._add_text(data, assistant_message, need_loss=True, enable_cfg=True, text_type='answer')
-            
-            print(f"[DEBUG] sequence_plan length: {len(data.get('sequence_plan', []))}")
-            print(f"[DEBUG] sequence_plan: {data.get('sequence_plan', [])}")
-            print(f"[DEBUG] num images: {len(loaded_images)}, num text parts: {len(text_parts)}")
+            # Add assistant answer with loss (supervised, no CFG dropout)
+            data = self._add_text(data, assistant_message, need_loss=True, enable_cfg=False, text_type='answer')
             
             return data
             
@@ -262,14 +242,6 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
                         "dataset_name": self.dataset_name,
                     }
                     
-                    # 在 yield data 之前添加
-                    print(f"[DEBUG] Yielding sample with keys: {data.keys()}")
-                    print(f"[DEBUG] sequence_plan: {data.get('sequence_plan', [])}")
-                    if 'vit_images' in data:
-                        print(f"[DEBUG] vit_images count: {len(data['vit_images'])}")
-                    if 'vae_images' in data:
-                        print(f"[DEBUG] vae_images count: {len(data['vae_images'])}")
-                    
                     yield data
 
                 except Exception as e:
@@ -279,3 +251,4 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
 
             row_start_id = 0
             print(f"{self.dataset_name} repeat in rank-{self.local_rank} worker-{worker_id}")
+

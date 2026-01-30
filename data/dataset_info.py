@@ -5,7 +5,7 @@ from .interleave_datasets import UnifiedEditIterableDataset
 from .t2i_dataset import T2IIterableDataset
 from .vlm_dataset import SftJSONLIterableDataset
 from .interleave_datasets.think_trace_dataset import ThinkTraceJSONLIterableDataset
-from .interleave_datasets.crosspoint_qa_dataset import CrossPointQAIterableDataset
+from .interleave_datasets.interleaved_qa_dataset import InterleavedQAIterableDataset
 
 
 DATASET_REGISTRY = {
@@ -15,7 +15,7 @@ DATASET_REGISTRY = {
     'think_trace': ThinkTraceJSONLIterableDataset,
     'block_dataset': ThinkTraceJSONLIterableDataset,
     'block_dataset_random': ThinkTraceJSONLIterableDataset,
-    'crosspoint_qa': CrossPointQAIterableDataset,
+    'interleaved_qa': InterleavedQAIterableDataset,
 }
 
 
@@ -36,7 +36,7 @@ DATASET_INFO = {
             'data_dir': '/scratch/by2593/interleaved-umm'
         }
     },
-    'crosspoint_qa': {
+    'interleaved_qa': {
         'crosspoint_378k': {
             'data_dir': "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K",
             'json_path': "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K/CrossPoint-378K.json",

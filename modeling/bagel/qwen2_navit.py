@@ -278,6 +278,10 @@ class PackedAttention(Qwen2Attention):
             for query_states, key_states, value_states, attention_mask_per_sample in zip(
                 unpacked_query_states, unpacked_key_states, unpacked_value_states, attention_mask
             ):
+                # Handle samples that were fully dropped by conditioning (zero-length sequences)
+                if query_states.size(-2) == 0 or key_states.size(-2) == 0:
+                    upacked_attn_output.append(query_states.new_zeros(query_states.shape))
+                    continue
                 with sdpa_kernel(backends=[SDPBackend.EFFICIENT_ATTENTION]):
                     attn_output = scaled_dot_product_attention(
                         query_states.to(torch.bfloat16).unsqueeze(0), 
@@ -462,6 +466,10 @@ class PackedAttentionMoT(Qwen2Attention):
             for query_states, key_states, value_states, attention_mask_per_sample in zip(
                 unpacked_query_states, unpacked_key_states, unpacked_value_states, attention_mask
             ):
+                # Handle samples that were fully dropped by conditioning (zero-length sequences)
+                if query_states.size(-2) == 0 or key_states.size(-2) == 0:
+                    upacked_attn_output.append(query_states.new_zeros(query_states.shape))
+                    continue
                 with sdpa_kernel(backends=[SDPBackend.EFFICIENT_ATTENTION]):
                     attn_output = scaled_dot_product_attention(
                         query_states.to(torch.bfloat16).unsqueeze(0), 

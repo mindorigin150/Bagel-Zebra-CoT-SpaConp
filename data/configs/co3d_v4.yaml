@@ -46,7 +46,7 @@ crosspoint_qa:
 
 
 # CrossPoint-378K: Pure QA dataset for spatial understanding (understanding-only mode)
-crosspoint_qa:
+interleaved_qa:
   dataset_names:
   - crosspoint_378k
   num_used_data: None
