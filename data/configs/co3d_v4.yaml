@@ -24,7 +24,7 @@ think_trace:
     max_image_size: 512
     min_image_size: 512
 
-vlm_sft:
+interleaved_qa:
   dataset_names:
   - co3d_qa_dataset_v4
   jsonl_path_list:
