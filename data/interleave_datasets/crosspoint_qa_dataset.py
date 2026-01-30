@@ -177,9 +177,11 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
             # Interleave text and images for the question
             image_idx = 0
             for i, text_part in enumerate(text_parts):
+                print(f"[DEBUG] text_part {i}: '{text_part}', stripped: '{text_part.strip()}'")
                 # Add text if not empty
                 if text_part.strip():
                     data = self._add_text(data, text_part.strip(), need_loss=False, enable_cfg=True)
+                    print(f"[DEBUG] After _add_text, sequence_plan: {data.get('sequence_plan', [])}")
                 
                 # Add image if this is not the last text part
                 if i < len(text_parts) - 1 and image_idx < len(loaded_images):
@@ -192,10 +194,15 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
                         need_vit=True,    # Only VIT for understanding
                         enable_cfg=True,
                     )
+                    print(f"[DEBUG] After _add_image, sequence_plan: {data.get('sequence_plan', [])}")
                     image_idx += 1
             
             # Add assistant answer with loss
             data = self._add_text(data, assistant_message, need_loss=True, enable_cfg=True, text_type='answer')
+            
+            print(f"[DEBUG] sequence_plan length: {len(data.get('sequence_plan', []))}")
+            print(f"[DEBUG] sequence_plan: {data.get('sequence_plan', [])}")
+            print(f"[DEBUG] num images: {len(loaded_images)}, num text parts: {len(text_parts)}")
             
             return data
             
@@ -254,6 +261,15 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
                         "worker_id": worker_id, 
                         "dataset_name": self.dataset_name,
                     }
+                    
+                    # 在 yield data 之前添加
+                    print(f"[DEBUG] Yielding sample with keys: {data.keys()}")
+                    print(f"[DEBUG] sequence_plan: {data.get('sequence_plan', [])}")
+                    if 'vit_images' in data:
+                        print(f"[DEBUG] vit_images count: {len(data['vit_images'])}")
+                    if 'vae_images' in data:
+                        print(f"[DEBUG] vae_images count: {len(data['vae_images'])}")
+                    
                     yield data
 
                 except Exception as e:
