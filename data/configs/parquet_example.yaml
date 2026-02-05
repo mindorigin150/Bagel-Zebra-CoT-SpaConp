@@ -1,0 +1,48 @@
+# Example config for using parquet-based datasets
+#
+# This config demonstrates how to use the new ThinkTraceParquetIterableDataset
+# with parquet files that have embedded images (bytes stored directly in parquet)
+
+
+# Parquet-based think trace dataset (images embedded in parquet)
+think_trace_parquet:
+  dataset_names:
+  - chart_refocus
+  - spatial_navigation
+  - jigsaw_assembly
+  - visual_search
+  num_used_data: None  # Use all data, or specify a number to limit
+  weight: 1.0
+  is_mandatory: true
+  # parquet_info is optional - will auto-detect row_groups if not provided
+  # parquet_info:
+  #   "/path/to/file.parquet": {"num_row_groups": 30}
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+
+# You can also mix with other dataset types:
+#
+# think_trace:
+#   dataset_names:
+#   - co3d_cot_dataset_v4
+#   jsonl_path_list:
+#     - "/path/to/train.jsonl"
+#   image_prefix_dir: "/path/to/images"
+#   num_used_data: None
+#   weight: 1.0
+#   is_mandatory: false
+#   image_transform_args:
+#     image_stride: 16
+#     max_image_size: 512
+#     min_image_size: 512
+#   vit_image_transform_args:
+#     image_stride: 14
+#     max_image_size: 512
+#     min_image_size: 512

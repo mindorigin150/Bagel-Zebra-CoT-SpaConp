@@ -4,7 +4,7 @@
 from .interleave_datasets import UnifiedEditIterableDataset
 from .t2i_dataset import T2IIterableDataset
 from .vlm_dataset import SftJSONLIterableDataset
-from .interleave_datasets.think_trace_dataset import ThinkTraceJSONLIterableDataset
+from .interleave_datasets.think_trace_dataset import ThinkTraceJSONLIterableDataset, ThinkTraceParquetIterableDataset
 from .interleave_datasets.interleaved_qa_dataset import InterleavedQAIterableDataset
 
 
@@ -13,6 +13,7 @@ DATASET_REGISTRY = {
     'vlm_sft': SftJSONLIterableDataset,
     'unified_edit': UnifiedEditIterableDataset,
     'think_trace': ThinkTraceJSONLIterableDataset,
+    'think_trace_parquet': ThinkTraceParquetIterableDataset,
     'block_dataset': ThinkTraceJSONLIterableDataset,
     'block_dataset_random': ThinkTraceJSONLIterableDataset,
     'interleaved_qa': InterleavedQAIterableDataset,
@@ -30,6 +31,24 @@ DATASET_INFO = {
         'co3d_cot_dataset_v4': {
             'data_dir': '/scratch/by2593/interleaved-umm',
         }
+    },
+    'think_trace_parquet': {
+        # New parquet-based datasets
+        'chart_refocus': {
+            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/Chart_Refocus',
+        },
+        'jigsaw_assembly': {
+            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/Jigsaw_Assembly',
+        },
+        'spatial_navigation': {
+            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/Spatial_Navigation',
+        },
+        'vis_puzzle': {
+            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/VisPuzzle',
+        },
+        'visual_search': {
+            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/Visual_Search',
+        },
     },
     'vlm_sft': {
         'co3d_qa_dataset_v4': {
