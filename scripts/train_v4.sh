@@ -39,6 +39,8 @@ MASTER_ADDR=localhost
 MASTER_PORT=29500
 NPROC_PER_NODE=8
 MODEL_PATH=/scratch/by2593/hf_cache/hub/BAGEL-7B-MoT
+CKPT_DIR=/scratch/by2593/Bagel-Zebra-CoT-SpaConp/results/checkpoints_co3d_v4
+
 
 # replace the variables with your own
 torchrun \
@@ -74,7 +76,7 @@ torchrun \
   --warmup_steps 50 \
   --total_steps 3000 \
   --results_dir results/ \
-  --checkpoint_dir results/checkpoints_co3d_v4/ \
+  --checkpoint_dir $CKPT_DIR \
   --cpu_offload False
 
 
