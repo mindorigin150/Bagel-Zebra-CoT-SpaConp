@@ -149,7 +149,14 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
             
             # Build the sequence
             data = self._init_data()
-            
+
+            # 0. Add system prompt (no loss, no CFG)
+            prompt = (
+                "You are a visual question answering assistant. "
+                "Answer the question directly in the format '<answer>Final Answer: <answer here></answer>'."
+            )
+            data = self._add_text(data, prompt, need_loss=False, enable_cfg=False)
+
             # Parse the user message - handle <image> tokens
             # Split by <image> and interleave text and images
             text_parts = user_message.split('<image>')
@@ -182,7 +189,8 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
                     image_idx += 1
             
             # Add assistant answer with loss (supervised, no CFG dropout)
-            data = self._add_text(data, assistant_message, need_loss=True, enable_cfg=False, text_type='answer')
+            answer_text = f"<answer>Final Answer: {assistant_message}</answer>"
+            data = self._add_text(data, answer_text, need_loss=True, enable_cfg=False, text_type='answer')
             
             return data
             
