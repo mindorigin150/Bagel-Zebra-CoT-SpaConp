@@ -134,7 +134,11 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
             return {}
 
         # Extract the main fields
-        prompt = "You are an AI reasoning assistant capable of step-by-step interleaved text and visual chain of thought. "
+        prompt = (
+            "You are an AI reasoning assistant capable of step-by-step interleaved text and visual chain of thought. "
+            "Wrap your reasoning with <think></think> tokens. "
+            "Provide your final answer in the format '<answer>Final Answer: <answer here></answer>'."
+        )
         question = data_item.get('Question', '')
         question = f'Question: {question}'
         reasoning_trace = data_item.get('Text Reasoning Trace', '')
@@ -148,7 +152,7 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
         # Build the sequence
         data = self._init_data()
 
-        # 0. Add prompt
+        # 0. Add prompt, system prompt does not need loss
         data = self._add_text(data, prompt, need_loss=False, enable_cfg=True)
 
         # 1. Add question (with image parsing)
@@ -466,7 +470,11 @@ class ThinkTraceParquetIterableDataset(InterleavedBaseIterableDataset, Distribut
             thought_1 = row.get('resoning_thought_1', '')
 
             # Build prompt
-            prompt = "You are an AI reasoning assistant capable of step-by-step interleaved text and visual chain of thought. "
+            prompt = (
+                "You are an AI reasoning assistant capable of step-by-step interleaved text and visual chain of thought. "
+                "Wrap your reasoning with <think></think> tokens. "
+                "Provide your final answer in the format '<answer>Final Answer: <answer here></answer>'."
+            )
 
             # Build the sequence
             data = self._init_data()
