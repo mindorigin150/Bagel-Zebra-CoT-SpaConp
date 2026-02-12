@@ -27,7 +27,7 @@ MegaByte = 2 ** 20
 PngImagePlugin.MAX_TEXT_CHUNK = MaximumDecompressedSize * MegaByte
 
 
-class InterleavedQAIterableDataset(InterleavedBaseIterableDataset, DistributedIterableDataset):
+class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIterableDataset):
     """
     Generic image-question-answer interleaved dataset.
 

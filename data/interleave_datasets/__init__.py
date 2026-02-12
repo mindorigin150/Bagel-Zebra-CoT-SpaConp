@@ -3,4 +3,4 @@
 
 from .edit_dataset import UnifiedEditIterableDataset
 from .think_trace_dataset import ThinkTraceJSONLIterableDataset
-from .interleaved_qa_dataset import InterleavedQAIterableDataset
+from .crosspoint_qa_dataset import CrossPointQAIterableDataset
