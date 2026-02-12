@@ -6,6 +6,7 @@ from .t2i_dataset import T2IIterableDataset
 from .vlm_dataset import SftJSONLIterableDataset
 from .interleave_datasets.think_trace_dataset import ThinkTraceJSONLIterableDataset, ThinkTraceParquetIterableDataset
 from .interleave_datasets.crosspoint_qa_dataset import CrossPointQAIterableDataset
+from .interleave_datasets.co3d_qa_dataset import CO3DQAJSONLIterableDataset
 
 
 DATASET_REGISTRY = {
@@ -17,41 +18,18 @@ DATASET_REGISTRY = {
     'block_dataset': ThinkTraceJSONLIterableDataset,
     'block_dataset_random': ThinkTraceJSONLIterableDataset,
     'crosspoint_qa': CrossPointQAIterableDataset,
+    'co3d_qa_jsonl': CO3DQAJSONLIterableDataset,
 }
 
 
 DATASET_INFO = {
     'think_trace': {
-        'think_trace_dataset': {
-            'data_dir': "/scratch/by2593/interleaved-umm",
-            # 'jsonl_path': '/scratch/by2593/project/SpaCU/',
-            # 'image_prefix_dir': '/scratch/by2593/project/SpaCU/restored_data2',  # Base path for relative image paths
-            # 'num_total_samples': 100,
-        },
-        'co3d_cot_dataset_v4': {
+        'co3d_cot_dataset_v5': {
             'data_dir': '/scratch/by2593/interleaved-umm',
         }
     },
-    'think_trace_parquet': {
-        # New parquet-based datasets
-        'chart_refocus': {
-            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/Chart_Refocus',
-        },
-        'jigsaw_assembly': {
-            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/Jigsaw_Assembly',
-        },
-        'spatial_navigation': {
-            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/Spatial_Navigation',
-        },
-        'vis_puzzle': {
-            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/VisPuzzle',
-        },
-        'visual_search': {
-            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/Visual_Search',
-        },
-    },
-    'vlm_sft': {
-        'co3d_qa_dataset_v4': {
+    'co3d_qa_jsonl': {
+        'co3d_qa_dataset_v5': {
             'data_dir': '/scratch/by2593/interleaved-umm'
         }
     },
