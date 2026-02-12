@@ -48,23 +48,21 @@ class CrossPointQAIterableDataset(InterleavedBaseIterableDataset, DistributedIte
 
     def __init__(
         self, 
-        dataset_name, 
-        transform, 
-        tokenizer, 
+        dataset_name,
+        tokenizer,
         vit_transform,
         json_path_list,  # List of JSON file paths (can be single file)
         data_dir_list,   # Dummy parameter for compatibility
         num_used_data=None,
-        local_rank=0, 
-        world_size=1, 
-        num_workers=8, 
+        local_rank=0,
+        world_size=1,
+        num_workers=8,
         data_status=None,
-        shuffle_lines=True, 
+        shuffle_lines=True,
         shuffle_seed=0,
         image_prefix_dir=None,
     ):
         DistributedIterableDataset.__init__(self, dataset_name, local_rank, world_size, num_workers)
-        self.transform = transform
         self.vit_transform = vit_transform  
         self.tokenizer = tokenizer
         self.data_status = data_status
