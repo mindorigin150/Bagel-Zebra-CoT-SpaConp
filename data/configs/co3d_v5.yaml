@@ -25,11 +25,16 @@
 
 think_trace:
   dataset_names:
-  - co3d_cot_dataset_v4
+  - co3d_cot_dataset_v5
   jsonl_path_list:
-    - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_v4/train/train_1.jsonl"
-    - "/scratch/by2593/interleaved-umm/data/questions/task3_cot_v4/train/train_1.jsonl"
-    - "/scratch/by2593/interleaved-umm/data/questions/task4_cot_v4/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_2step_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_3step_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_4step_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task3_cot_5step_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task3_cot_9step_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task4_cot_2step_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task4_cot_3step_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task4_cot_4step_v5/train/train_1.jsonl"
   image_prefix_dir: "/scratch/by2593/interleaved-umm"
   num_used_data: None
   weight: 1.0
@@ -43,63 +48,28 @@ think_trace:
     max_image_size: 512
     min_image_size: 512
 
-interleaved_qa:
+co3d_qa_jsonl:
   dataset_names:
-  - co3d_qa_dataset_v4
+  - co3d_qa_dataset_v5
   jsonl_path_list:
-    - "/scratch/by2593/interleaved-umm/data/questions/task1_qa_v4/train/train_1.jsonl"
-    - "/scratch/by2593/interleaved-umm/data/questions/task3_qa_v4/train/train_1.jsonl"
-    - "/scratch/by2593/interleaved-umm/data/questions/task4_qa_v4/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task1_qa_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task3_qa_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task4_qa_v5/train/train_1.jsonl"
   num_used_data: None
-  weight: 0.2
-  is_mandatory: true
-  image_transform_args:
-    image_stride: 16
-    max_image_size: 512
-    min_image_size: 512
-  vit_image_transform_args:
-    image_stride: 14
-    max_image_size: 512
-    min_image_size: 512
-
-
-# Parquet-based think trace dataset (images embedded in parquet)
-think_trace_parquet:
-  dataset_names:
-  - chart_refocus
-  - spatial_navigation
-  - jigsaw_assembly
-  - vis_puzzle
-  - visual_search
-  num_used_data: None  # Use all data, or specify a number to limit
   weight: 1.0
   is_mandatory: true
-  # parquet_info is optional - will auto-detect row_groups if not provided
-  # parquet_info:
-  #   "/path/to/file.parquet": {"num_row_groups": 30}
-  image_transform_args:
-    image_stride: 16
-    max_image_size: 512
-    min_image_size: 512
   vit_image_transform_args:
     image_stride: 14
     max_image_size: 512
     min_image_size: 512
 
-
-
-
 # CrossPoint-378K: Pure QA dataset for spatial understanding (understanding-only mode)
-interleaved_qa:
+crosspoint_qa:
   dataset_names:
   - crosspoint_378k
   num_used_data: None
-  weight: 0.015
+  weight: 0.01
   is_mandatory: false
-  image_transform_args:
-    image_stride: 16
-    max_image_size: 512
-    min_image_size: 512
   vit_image_transform_args:
     image_stride: 14
     max_image_size: 512
