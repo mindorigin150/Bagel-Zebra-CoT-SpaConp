@@ -7,6 +7,7 @@ from .vlm_dataset import SftJSONLIterableDataset
 from .interleave_datasets.think_trace_dataset import ThinkTraceJSONLIterableDataset, ThinkTraceParquetIterableDataset
 from .interleave_datasets.crosspoint_qa_dataset import CrossPointQAIterableDataset
 from .interleave_datasets.co3d_qa_dataset import CO3DQAJSONLIterableDataset
+from .interleave_datasets.co3d_cot_dataset import CO3DTextCoTJSONLIterableDataset
 
 
 DATASET_REGISTRY = {
@@ -19,6 +20,7 @@ DATASET_REGISTRY = {
     'block_dataset_random': ThinkTraceJSONLIterableDataset,
     'crosspoint_qa': CrossPointQAIterableDataset,
     'co3d_qa_jsonl': CO3DQAJSONLIterableDataset,
+    'co3d_text_cot_jsonl': CO3DTextCoTJSONLIterableDataset,
 }
 
 
@@ -41,5 +43,4 @@ DATASET_INFO = {
             'image_prefix_dir': "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K",
         },
     },
-
 }
