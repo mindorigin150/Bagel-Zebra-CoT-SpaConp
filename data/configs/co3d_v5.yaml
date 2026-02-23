@@ -28,10 +28,10 @@ think_trace:
   - co3d_cot_dataset_v5
   jsonl_path_list:
     - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_2step_v5/train/train_1.jsonl"
-    - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_3step_v5/train/train_1.jsonl"
-    - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_4step_v5/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_3step_v5/train/train_1_temp.jsonl"
+    # - "/scratch/by2593/interleaved-umm/data/questions/task1_cot_4step_v5/train/train_1.jsonl"
     - "/scratch/by2593/interleaved-umm/data/questions/task3_cot_5step_v5/train/train_1.jsonl"
-    - "/scratch/by2593/interleaved-umm/data/questions/task3_cot_9step_v5/train/train_1.jsonl"
+    # - "/scratch/by2593/interleaved-umm/data/questions/task3_cot_9step_v5/train/train_1.jsonl"
     - "/scratch/by2593/interleaved-umm/data/questions/task4_cot_2step_v5/train/train_1.jsonl"
     - "/scratch/by2593/interleaved-umm/data/questions/task4_cot_3step_v5/train/train_1.jsonl"
     - "/scratch/by2593/interleaved-umm/data/questions/task4_cot_4step_v5/train/train_1.jsonl"
@@ -63,14 +63,3 @@ co3d_qa_jsonl:
     max_image_size: 512
     min_image_size: 512
 
-# CrossPoint-378K: Pure QA dataset for spatial understanding (understanding-only mode)
-crosspoint_qa:
-  dataset_names:
-  - crosspoint_378k
-  num_used_data: None
-  weight: 0.01
-  is_mandatory: false
-  vit_image_transform_args:
-    image_stride: 14
-    max_image_size: 512
-    min_image_size: 512

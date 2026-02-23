@@ -26,14 +26,25 @@ DATASET_REGISTRY = {
 
 DATASET_INFO = {
     'think_trace': {
-        'co3d_cot_dataset_v5': {
+        'co3d_interleaved_cot_dataset_v5': {
+            'data_dir': '/scratch/by2593/interleaved-umm',
+        },
+        'co3d_interleaved_cot_dataset_v5.1': {
             'data_dir': '/scratch/by2593/interleaved-umm',
         }
     },
     'co3d_qa_jsonl': {
         'co3d_qa_dataset_v5': {
             'data_dir': '/scratch/by2593/interleaved-umm'
+        },
+        'co3d_qa_dataset_v5.1': {
+            'data_dir': '/scratch/by2593/interleaved-umm',
         }
+    },
+    'co3d_text_cot_jsonl': {
+        'co3d_text_cot_v5.1': {
+            'data_dir': '/scratch/by2593/interleaved-umm',
+        },
     },
     'crosspoint_qa': {
         'crosspoint_378k': {

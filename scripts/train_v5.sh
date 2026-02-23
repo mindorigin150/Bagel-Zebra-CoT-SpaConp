@@ -1,10 +1,10 @@
 #!/bin/bash
 #SBATCH --job-name=bagel-co3d-v5-train
-#SBATCH --gres=gpu:8
+#SBATCH --gres=gpu:6
 #SBATCH --nodes=1
 #SBATCH --tasks-per-node=1
-#SBATCH --cpus-per-task=72
-#SBATCH --mem=0
+#SBATCH --cpus-per-task=56
+#SBATCH --mem=1400GB
 #SBATCH --time=24:00:00
 #SBATCH --mail-type=ALL
 #SBATCH --mail-user=1501454486@qq.com
@@ -46,7 +46,7 @@ NUM_NODES=1
 NODE_RANK=0
 MASTER_ADDR=localhost
 MASTER_PORT=29500
-NPROC_PER_NODE=8
+NPROC_PER_NODE=6
 MODEL_PATH=/scratch/by2593/hf_cache/hub/BAGEL-7B-MoT
 
 # replace the variables with your own
@@ -83,9 +83,6 @@ torchrun \
   --warmup_steps 50 \
   --total_steps 3000 \
   --results_dir results/ \
-  --checkpoint_dir results/checkpoints_co3d_v4_2/ \
+  --checkpoint_dir results/checkpoints_co3d_v5/ \
   --cpu_offload False \
-  --cot_loss_weight 0.01 \
-  --text_cond_dropout_prob 0.1 \
-  --vit_cond_dropout_prob 0.01 \
-  --vae_cond_dropout_prob 0.01
+  --cot_loss_weight 1.0

@@ -1,0 +1,81 @@
+# === Our data ===
+# task1_cot_v4: 17922
+# taks1_qa_v4: 29830
+# task3_cot_v4: 18079
+# task3_qa_v4: 30132
+# task4_cot_v4: 13487
+# task4_qa_v4: 22530
+#
+# === CrossPoint data ===
+# crosspoint_qa: 377765
+#
+# === ThinkMorph data ===
+# Visual Search: 6.99k
+# JigSaw Assembly: 6k
+# Vis Puzzle: 400
+# Chart Refocus: 6k
+# Spatial Navigation: 6k
+
+
+# v5: v4仍然无法解决指令遵循问题；这里改进：
+# 1. 加入 thinkmorph 数据
+# 2. 降低 Crosspoint 权重，只挑选 1.5% 的数据用于训练
+# 3. 降低 co3d qa 权重：只用 20%
+
+
+think_trace:
+  dataset_names:
+  - co3d_cot_dataset_v5.1
+  jsonl_path_list:
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task1_cot_2step_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task1_cot_3step_v5.1/train/train_1_temp.jsonl"
+    # - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task1_cot_4step_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task3_cot_5step_v5.1/train/train_1.jsonl"
+    # - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task3_cot_9step_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task4_cot_2step_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task4_cot_3step_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task4_cot_4step_v5.1/train/train_1.jsonl"
+  image_prefix_dir: "/scratch/by2593/interleaved-umm"
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+co3d_qa_jsonl:
+  dataset_names:
+  - co3d_qa_dataset_v5.1
+  jsonl_path_list:
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task1_qa_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task3_qa_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task4_qa_v5.1/train/train_1.jsonl"
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: true
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+
+
+co3d_text_cot_jsonl:
+  dataset_names:
+  - co3d_text_cot_v5.1
+  jsonl_path_list:
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task1_text_cot_3step_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task3_text_cot_5step_v5.1/train/train_1.jsonl"
+    - "/scratch/by2593/interleaved-umm/data/questions/v5.1/task4_text_cot_3step_v5.1/train/train_1.jsonl"
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: true
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
