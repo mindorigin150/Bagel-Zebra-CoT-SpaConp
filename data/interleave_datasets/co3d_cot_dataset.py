@@ -20,7 +20,6 @@ class CO3DTextCoTJSONLIterableDataset(InterleavedBaseIterableDataset, Distribute
     def __init__(
         self,
         dataset_name,
-        transform,
         tokenizer,
         vit_transform,
         jsonl_path_list,
@@ -39,7 +38,6 @@ class CO3DTextCoTJSONLIterableDataset(InterleavedBaseIterableDataset, Distribute
 
         Args:
             dataset_name: Name of the dataset
-            transform: Transform for VAE images
             tokenizer: Text tokenizer
             vit_transform: Transform for VIT images
             jsonl_path_list: List of JSONL file paths
@@ -49,7 +47,6 @@ class CO3DTextCoTJSONLIterableDataset(InterleavedBaseIterableDataset, Distribute
             Other args: Standard distributed dataset args
         """
         DistributedIterableDataset.__init__(self, dataset_name, local_rank, world_size, num_workers)
-        self.transform = transform
         self.vit_transform = vit_transform
         self.tokenizer = tokenizer
         self.data_status = data_status
