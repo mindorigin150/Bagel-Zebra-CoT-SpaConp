@@ -23,22 +23,22 @@
 #       max_num_tokens: 50000 -> 90000 (比上面多一点防止 OOM)
 
 # --- 激活环境 ---
-CONDA_PATH=$SCRATCH/miniconda3
-source $CONDA_PATH/etc/profile.d/conda.sh
-conda activate bagel
+# CONDA_PATH=$SCRATCH/miniconda3
+# source $CONDA_PATH/etc/profile.d/conda.sh
+# conda activate bagel
 
 
 # --- 进入文件夹 ---
-cd $SCRATCH/Bagel-Zebra-CoT-SpaConp
+# cd $SCRATCH/Bagel-Zebra-CoT-SpaConp
 
 
-export HF_HOME=/dev/shm/
-export PYTHONPATH=/scratch/by2593/Bagel-Zebra-CoT-SpaConp:$PYTHONPATH
+# export HF_HOME=/dev/shm/
+# export PYTHONPATH=/scratch/by2593/Bagel-Zebra-CoT-SpaConp:$PYTHONPATH
 
 
 # --- wandb 设置 ---
 export WANDB_API_KEY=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
-export WANDB_MODE=online
+export WANDB_MODE=offline
 export WANDB_ENTITY=saberrr
 
 
@@ -46,8 +46,8 @@ NUM_NODES=1
 NODE_RANK=0
 MASTER_ADDR=localhost
 MASTER_PORT=29500
-NPROC_PER_NODE=6
-MODEL_PATH=/scratch/by2593/hf_cache/hub/BAGEL-7B-MoT
+NPROC_PER_NODE=7
+MODEL_PATH=/data2/models/BAGEL-7B-MoT
 
 # replace the variables with your own
 torchrun \

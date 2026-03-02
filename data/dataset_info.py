@@ -8,6 +8,7 @@ from .interleave_datasets.think_trace_dataset import ThinkTraceJSONLIterableData
 from .interleave_datasets.crosspoint_qa_dataset import CrossPointQAIterableDataset
 from .interleave_datasets.co3d_qa_dataset import CO3DQAJSONLIterableDataset
 from .interleave_datasets.co3d_cot_dataset import CO3DTextCoTJSONLIterableDataset
+from .interleave_datasets.mindcube_cot_dataset import MindCubeTextCoTJSONLIterableDataset
 
 
 DATASET_REGISTRY = {
@@ -21,37 +22,43 @@ DATASET_REGISTRY = {
     'crosspoint_qa': CrossPointQAIterableDataset,
     'co3d_qa_jsonl': CO3DQAJSONLIterableDataset,
     'co3d_text_cot_jsonl': CO3DTextCoTJSONLIterableDataset,
+    'mindcube_text_cot_jsonl': MindCubeTextCoTJSONLIterableDataset,
 }
 
 
 DATASET_INFO = {
     'think_trace': {
         'co3d_interleaved_cot_dataset_v5': {
-            'data_dir': '/scratch/by2593/interleaved-umm',
+            'data_dir': '/data2/interleaved-umm',
         },
         'co3d_interleaved_cot_dataset_v5.1': {
-            'data_dir': '/scratch/by2593/interleaved-umm',
+            'data_dir': '/data2/interleaved-umm',
         }
     },
     'co3d_qa_jsonl': {
         'co3d_qa_dataset_v5': {
-            'data_dir': '/scratch/by2593/interleaved-umm'
+            'data_dir': '/data2/interleaved-umm'
         },
         'co3d_qa_dataset_v5.1': {
-            'data_dir': '/scratch/by2593/interleaved-umm',
+            'data_dir': '/data2/interleaved-umm',
         }
     },
     'co3d_text_cot_jsonl': {
         'co3d_text_cot_v5.1': {
-            'data_dir': '/scratch/by2593/interleaved-umm',
+            'data_dir': '/data2/interleaved-umm',
         },
+    },
+    'mindcube_text_cot_jsonl': {
+        'mindcube_text_cot_v6': {
+            'data_dir': '/root/lxy/Spatial-Consistency-Bench/MindCube'
+        }
     },
     'crosspoint_qa': {
         'crosspoint_378k': {
-            'data_dir': "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K",
-            'json_path': "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K/CrossPoint-378K.json",
+            'data_dir': "/data2/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K",
+            'json_path': "/data2/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K/CrossPoint-378K.json",
             # image paths in JSON are like "CrossPoint-378K/image/xxx", so prefix should be one level up
-            'image_prefix_dir': "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K",
+            'image_prefix_dir': "/data2/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K",
         },
     },
 }
