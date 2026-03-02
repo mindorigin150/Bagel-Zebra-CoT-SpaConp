@@ -33,7 +33,7 @@
 
 
 # export HF_HOME=/dev/shm/
-# export PYTHONPATH=/scratch/by2593/Bagel-Zebra-CoT-SpaConp:$PYTHONPATH
+export PYTHONPATH=/scratch/by2593/Bagel-Zebra-CoT-SpaConp:$PYTHONPATH
 
 
 # --- wandb 设置 ---
