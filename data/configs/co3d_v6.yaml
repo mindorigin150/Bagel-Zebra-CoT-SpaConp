@@ -41,7 +41,7 @@ co3d_qa_jsonl:
 
 
 
-co3d_text_cot_jsonl:
+mindcube_text_cot_jsonl:
   dataset_names:
   - mindcube_text_cot_v6
   jsonl_path_list:
