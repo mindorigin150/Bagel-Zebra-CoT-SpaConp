@@ -33,9 +33,11 @@ from modeling.bagel import (
 from modeling.qwen2 import Qwen2Tokenizer
 from train.train_utils import create_logger, get_latest_ckpt
 from train.fsdp_utils import (
-    FSDPCheckpoint, FSDPConfig, grad_checkpoint_check_fn, fsdp_wrapper, 
+    FSDPCheckpoint, FSDPConfig, grad_checkpoint_check_fn, fsdp_wrapper,
     fsdp_ema_setup, fsdp_ema_update,
 )
+import json as _json
+from train.losses import build_losses, compute_total_loss
 
 
 @dataclass
@@ -611,36 +613,61 @@ def main():
                     data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
             loss_dict = fsdp_model(**data)
 
-        loss = 0
-        ce = loss_dict["ce"]
-        if ce is not None:
+        # --- Loss computation via modular loss system ---
+        loss_context = {"device": device, "world_size": dist.get_world_size()}
+
+        # CE token statistics
+        if loss_dict["ce"] is not None:
             total_ce_tokens = torch.tensor(len(data['ce_loss_indexes']), device=device)
             dist.all_reduce(total_ce_tokens, op=dist.ReduceOp.SUM)
-            if training_args.ce_loss_reweighting:
-                ce = ce * ce_loss_weights
-                total_ce_loss_weights = ce_loss_weights.sum()
-                dist.all_reduce(total_ce_loss_weights, op=dist.ReduceOp.SUM)
-                ce = ce.sum() * dist.get_world_size() / total_ce_loss_weights
-            else:
-                ce = ce.sum() * dist.get_world_size() / total_ce_tokens
-            loss_dict["ce"] = ce.detach()
-            loss = loss + ce * training_args.ce_weight
+            loss_context["total_ce_tokens"] = total_ce_tokens
+            loss_context["ce_loss_weights"] = ce_loss_weights
         else:
             assert not training_args.visual_und
-            loss_dict["ce"] = torch.tensor(0, device=device)
+            loss_dict["ce"] = None
             total_ce_tokens = torch.tensor(0, device=device)
+            loss_context["total_ce_tokens"] = total_ce_tokens
 
+        # MSE token statistics
         if training_args.visual_gen:
-            mse = loss_dict["mse"]
             total_mse_tokens = torch.tensor(len(data['mse_loss_indexes']), device=device)
             dist.all_reduce(total_mse_tokens, op=dist.ReduceOp.SUM)
-            mse = mse.mean(dim=-1).sum() * dist.get_world_size() / total_mse_tokens
-            loss_dict["mse"] = mse.detach()
-            loss = loss + mse * training_args.mse_weight
+            loss_context["total_mse_tokens"] = total_mse_tokens
         else:
-            assert not training_args.visual_gen
-            loss_dict["mse"] = torch.tensor(0, device=device)
+            loss_dict["mse"] = None
             total_mse_tokens = torch.tensor(0, device=device)
+            loss_context["total_mse_tokens"] = total_mse_tokens
+
+        # Build losses once on the first step, then reuse
+        if curr_step == train_step:
+            _loss_cfg_str = os.environ.get("LOSS_CONFIG")
+            if _loss_cfg_str:
+                active_losses = build_losses(_json.loads(_loss_cfg_str))
+            else:
+                # Default: equivalent to the original hard-coded logic
+                active_losses = build_losses({
+                    "cross_entropy": {
+                        "weight": training_args.ce_weight,
+                        "reweighting": training_args.ce_loss_reweighting,
+                    },
+                    "mse": {
+                        "weight": training_args.mse_weight,
+                        "enabled": training_args.visual_gen,
+                    },
+                })
+
+        loss, loss_log = compute_total_loss(active_losses, loss_dict, loss_context)
+
+        # Update loss_dict for downstream logging
+        loss_dict = {}
+        if "cross_entropy" in loss_log:
+            loss_dict["ce"] = loss_log["cross_entropy"]
+        else:
+            loss_dict["ce"] = torch.tensor(0, device=device)
+        if "mse" in loss_log:
+            loss_dict["mse"] = loss_log["mse"]
+        else:
+            loss_dict["mse"] = torch.tensor(0, device=device)
 
         # Skip training step if loss is NaN
         if torch.isnan(loss):

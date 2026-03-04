@@ -1,0 +1,20 @@
+# configs/experiments/v5.1_co3d.yaml — CO3D v5.1 dataset training
+# Equivalent to scripts/train_v5.1.sh
+__base__: "../base.yaml"
+
+meta:
+  description: "CO3D v5.1 dataset, exploring cot_loss_weight impact"
+  tags: ["co3d", "v5.1"]
+
+data:
+  dataset_config_file: "./data/configs/co3d_v5.1.yaml"
+  expected_num_tokens: 70000
+  max_num_tokens: 80000
+  max_num_tokens_per_sample: 70000
+  prefer_buffer_before: 28000
+
+training:
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  cot_loss_weight: 1.0
+  checkpoint_dir: "results/checkpoints_co3d_v5.1/"
+  wandb_name: "v5.1-co3d"

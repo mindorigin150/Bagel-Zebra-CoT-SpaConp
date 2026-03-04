@@ -1,0 +1,30 @@
+# configs/experiments/zebra_cot_baseline.yaml — Original baseline from train.sh
+# Equivalent to scripts/train.sh
+__base__: "../base.yaml"
+
+meta:
+  description: "Zebra CoT baseline training"
+  tags: ["zebra-cot", "baseline"]
+
+model:
+  model_path: "/dev/shm/models/BAGEL-7B-MoT"
+
+data:
+  dataset_config_file: "./data/configs/example.yaml"
+  num_workers: 1
+  expected_num_tokens: 60000
+  max_num_tokens: 60000
+  max_num_tokens_per_sample: 60000
+  prefer_buffer_before: 30000
+
+training:
+  resume_from: "/dev/shm/models/BAGEL-7B-MoT"
+  lr: 2e-5
+  auto_resume: true
+  finetune_from_ema: true
+  log_every: 1
+  save_every: 50
+  total_steps: 5000
+  checkpoint_dir: "results/checkpoints/"
+  wandb_project: "zebra-cot"
+  wandb_name: "zebra-cot-baseline"

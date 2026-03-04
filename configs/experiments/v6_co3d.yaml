@@ -1,0 +1,25 @@
+# configs/experiments/v6_co3d.yaml — CO3D v6 dataset training
+# Equivalent to scripts/train_v6.sh
+__base__: "../base.yaml"
+
+meta:
+  description: "CO3D v6 dataset training, cot_loss_weight=1.0"
+  tags: ["co3d", "v6"]
+
+data:
+  dataset_config_file: "./data/configs/co3d_v6.yaml"
+
+training:
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_co3d_v6/"
+  wandb_name: "co3d-v6"
+
+
+loss:
+  cross_entropy:
+    enabled: true
+    weight: 1.0
+    reweighting: false
+  mse:
+    enabled: true
+    weight: 1.0
