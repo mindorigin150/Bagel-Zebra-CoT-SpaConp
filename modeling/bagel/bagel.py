@@ -83,6 +83,11 @@ class Bagel(PreTrainedModel):
             self.vit_hidden_size = config.vit_config.hidden_size
             self.connector = MLPconnector(self.vit_hidden_size, self.hidden_size, config.connector_act)
             self.vit_pos_embed = PositionEmbedding(self.vit_max_num_patch_per_side, self.hidden_size)
+            # 3×3 conv for refining ViT features (used by SmoothAP branch)
+            self.refine_conv = nn.Conv2d(
+                self.vit_hidden_size, self.vit_hidden_size,
+                kernel_size=3, stride=1, padding=1,
+            )
 
         if config.interpolate_pos:
             self.get_flattened_position_ids = get_flattened_position_ids_interpolate
@@ -121,6 +126,8 @@ class Bagel(PreTrainedModel):
         packed_vae_token_indexes: Optional[torch.LongTensor] = None,
         packed_timesteps: Optional[torch.LongTensor] = None,
         mse_loss_indexes: Optional[torch.BoolTensor] = None,
+        # for SmoothAP multiview equivariance
+        smoothap_pairs: Optional[List[dict]] = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -168,11 +175,20 @@ class Bagel(PreTrainedModel):
             cu_seqlens = cu_seqlens.to(torch.int32)
             max_seqlen = torch.max(vit_token_seqlens).item()
             packed_vit_token_embed = self.vit_model(
-                packed_pixel_values=packed_vit_tokens, 
+                packed_pixel_values=packed_vit_tokens,
                 packed_flattened_position_ids=packed_vit_position_ids,
                 cu_seqlens=cu_seqlens,
                 max_seqlen=max_seqlen,
             )
+
+            # === SmoothAP feature extraction branch ===
+            smoothap_output = None
+            if smoothap_pairs is not None and len(smoothap_pairs) > 0:
+                smoothap_output = self._compute_smoothap(
+                    packed_vit_token_embed, vit_token_seqlens, smoothap_pairs
+                )
+
+            # === Existing path: connector + pos_embed → packed_sequence ===
             packed_vit_token_embed = self.connector(packed_vit_token_embed)
             vit_token_pos_emb = self.vit_pos_embed(packed_vit_position_ids)
             packed_vit_token_embed = packed_vit_token_embed + vit_token_pos_emb
@@ -226,7 +242,59 @@ class Bagel(PreTrainedModel):
             packed_ce_preds = self.language_model.lm_head(last_hidden_state[ce_loss_indexes])
             ce = F.cross_entropy(packed_ce_preds, packed_label_ids, reduction="none")
 
-        return dict(mse=mse, ce=ce)
+        return dict(mse=mse, ce=ce, smoothap=smoothap_output)
+
+    # ------------------------------------------------------------------
+    # SmoothAP helper
+    # ------------------------------------------------------------------
+    def _compute_smoothap(self, packed_vit_features, vit_token_seqlens, smoothap_pairs):
+        """Extract per-keypoint descriptors for the SmoothAP loss.
+
+        1. Split *packed_vit_features* into per-image features using
+           *vit_token_seqlens*.
+        2. For each pair in *smoothap_pairs*, reshape to a 2-D grid, apply
+           ``refine_conv``, and bilinear-interpolate to keypoint locations.
+        3. L2-normalise.
+
+        Returns a dict with ``desc_{1,2}`` and ``pts3d_{1,2}`` tensors
+        batched across pairs.
+        """
+        from .interpolate_features import interpolate_features
+
+        # Split packed features → per-image list
+        features_per_image = packed_vit_features.split(vit_token_seqlens.tolist())
+
+        results = []
+        for pair in smoothap_pairs:
+            idx1, idx2 = pair['vit_image_idx_1'], pair['vit_image_idx_2']
+            h1, w1 = pair['patch_h_1'], pair['patch_w_1']
+            h2, w2 = pair['patch_h_2'], pair['patch_w_2']
+
+            # reshape to 2-D → refine_conv
+            feat1 = features_per_image[idx1].reshape(1, h1, w1, -1).permute(0, 3, 1, 2)
+            feat1 = self.refine_conv(feat1)
+            feat2 = features_per_image[idx2].reshape(1, h2, w2, -1).permute(0, 3, 1, 2)
+            feat2 = self.refine_conv(feat2)
+
+            # Interpolate to keypoint positions
+            pts2d_1 = pair['pts2d_1'].unsqueeze(0)  # (1, K, 2)
+            pts2d_2 = pair['pts2d_2'].unsqueeze(0)
+            desc_1 = interpolate_features(feat1, pts2d_1, h1 * 14, w1 * 14, normalize=True)
+            desc_2 = interpolate_features(feat2, pts2d_2, h2 * 14, w2 * 14, normalize=True)
+
+            results.append({
+                'desc_1': desc_1.permute(0, 2, 1),   # (1, K, C)
+                'desc_2': desc_2.permute(0, 2, 1),
+                'pts3d_1': pair['pts3d_1'].unsqueeze(0),
+                'pts3d_2': pair['pts3d_2'].unsqueeze(0),
+            })
+
+        return {
+            'desc_1': torch.cat([r['desc_1'] for r in results], 0),
+            'desc_2': torch.cat([r['desc_2'] for r in results], 0),
+            'pts3d_1': torch.cat([r['pts3d_1'] for r in results], 0),
+            'pts3d_2': torch.cat([r['pts3d_2'] for r in results], 0),
+        }
 
 
     def prepare_prompts(self, curr_kvlens, curr_rope, prompts, tokenizer, new_token_ids):

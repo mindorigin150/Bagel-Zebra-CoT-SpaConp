@@ -357,6 +357,16 @@ class TrainingArguments:
         metadata={"help": "Enable FLEX (flash-ext friendly) packing algorithm for sequence data."}
     )
 
+    # --- SmoothAP / LoRA ---
+    lora_r: int = field(
+        default=4,
+        metadata={"help": "LoRA rank for SigLIP finetuning (used when SmoothAP is enabled)."}
+    )
+    lora_num_layers: int = field(
+        default=4,
+        metadata={"help": "Number of last ViT layers to apply LoRA."}
+    )
+
 
 def main():
     assert torch.cuda.is_available()
@@ -490,6 +500,18 @@ def main():
         for param in model.vit_model.parameters():
             param.requires_grad = False
 
+    # Apply LoRA to SigLIP if SmoothAP is enabled in the loss config
+    _loss_cfg_str = os.environ.get("LOSS_CONFIG")
+    _smoothap_enabled = False
+    if _loss_cfg_str:
+        _loss_cfg = _json.loads(_loss_cfg_str)
+        _smoothap_enabled = "smoothap" in _loss_cfg and _loss_cfg["smoothap"].get("enabled", True)
+
+    if _smoothap_enabled and training_args.freeze_vit and training_args.visual_und:
+        from modeling.bagel.lora_siglip import apply_lora_to_siglip
+        apply_lora_to_siglip(model.vit_model, r=training_args.lora_r, num_layers=training_args.lora_num_layers)
+        logger.info(f"Applied LoRA (r={training_args.lora_r}) to last {training_args.lora_num_layers} SigLIP layers")
+
     # Setup FSDP and load pretrained model:
     fsdp_config = FSDPConfig(
         sharding_strategy=training_args.sharding_strategy,
@@ -607,11 +629,12 @@ def main():
         data = data.cuda(device).to_dict()
         data_indexes = data.pop('batch_data_indexes', None)
         ce_loss_weights = data.pop('ce_loss_weights', None)
+        smoothap_pairs = data.pop('smoothap_pairs', None)
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
             if training_args.visual_gen:
                 with torch.no_grad():
                     data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
-            loss_dict = fsdp_model(**data)
+            loss_dict = fsdp_model(**data, smoothap_pairs=smoothap_pairs)
 
         # --- Loss computation via modular loss system ---
         loss_context = {"device": device, "world_size": dist.get_world_size()}
@@ -668,6 +691,10 @@ def main():
             loss_dict["mse"] = loss_log["mse"]
         else:
             loss_dict["mse"] = torch.tensor(0, device=device)
+        if "smoothap" in loss_log:
+            loss_dict["smoothap"] = loss_log["smoothap"]
+        else:
+            loss_dict["smoothap"] = torch.tensor(0, device=device)
 
         # Skip training step if loss is NaN
         if torch.isnan(loss):

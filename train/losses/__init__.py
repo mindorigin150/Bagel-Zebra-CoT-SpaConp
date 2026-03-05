@@ -80,3 +80,4 @@ def compute_total_loss(
 # ---------- Auto-import all loss modules ----------
 from train.losses.ce_loss import *   # noqa: F401, F403, E402
 from train.losses.mse_loss import *  # noqa: F401, F403, E402
+from train.losses.smoothap_loss import *  # noqa: F401, F403, E402

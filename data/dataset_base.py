@@ -178,21 +178,22 @@ class PackedDataset(torch.utils.data.IterableDataset):
             nested_attention_masks      = list(),
             split_lens                  = list(),
             attn_modes                  = list(),
-            packed_text_ids             = list(), 
+            packed_text_ids             = list(),
             packed_text_indexes         = list(),
             packed_label_ids            = list(),
             ce_loss_indexes             = list(),
             ce_loss_weights             = list(),
-            vae_image_tensors           = list(), 
+            vae_image_tensors           = list(),
             packed_latent_position_ids  = list(),
-            vae_latent_shapes           = list(), 
-            packed_vae_token_indexes    = list(), 
-            packed_timesteps            = list(), 
+            vae_latent_shapes           = list(),
+            packed_vae_token_indexes    = list(),
+            packed_timesteps            = list(),
             mse_loss_indexes            = list(),
-            packed_vit_tokens           = list(), 
+            packed_vit_tokens           = list(),
             vit_token_seqlens           = list(),
             packed_vit_position_ids     = list(),
-            packed_vit_token_indexes    = list(), 
+            packed_vit_token_indexes    = list(),
+            smoothap_pairs              = list(),
         )
         return sequence_status
 
@@ -244,6 +245,10 @@ class PackedDataset(torch.utils.data.IterableDataset):
             data['packed_label_ids'] = torch.tensor(sequence_status['packed_label_ids'])
             data['ce_loss_indexes'] = torch.tensor(sequence_status['ce_loss_indexes'])
             data['ce_loss_weights'] = torch.tensor(sequence_status['ce_loss_weights'])
+
+        # SmoothAP multiview pairs
+        if len(sequence_status['smoothap_pairs']) > 0:
+            data['smoothap_pairs'] = sequence_status['smoothap_pairs']
 
         # Debug printing for rank 0
         # if self.local_rank == 0:
@@ -629,6 +634,16 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 split_lens.append(curr_split_len)
                 sample_lens += curr_split_len
 
+        # --- SmoothAP pair metadata ---
+        if 'smoothap_data' in sample:
+            pair_data = sample['smoothap_data']
+            # Record which vit images in the packed sequence correspond to this pair.
+            # The two views are the last two entries added to vit_token_seqlens.
+            num_vit_images = len(sequence_status['vit_token_seqlens'])
+            pair_data['vit_image_idx_1'] = num_vit_images - 2
+            pair_data['vit_image_idx_2'] = num_vit_images - 1
+            sequence_status['smoothap_pairs'].append(pair_data)
+
         sequence_status['curr'] = curr
         sequence_status['sample_lens'].append(sample_lens)
         # prepare attention mask
@@ -682,6 +697,9 @@ class SimpleCustomBatch:
             self.ce_loss_indexes = data["ce_loss_indexes"]
             self.ce_loss_weights = data["ce_loss_weights"]
 
+        if "smoothap_pairs" in data.keys():
+            self.smoothap_pairs = data["smoothap_pairs"]
+
     def pin_memory(self):
         self.packed_text_ids = self.packed_text_ids.pin_memory()
         self.packed_text_indexes = self.packed_text_indexes.pin_memory()
@@ -709,6 +727,12 @@ class SimpleCustomBatch:
             self.packed_label_ids = self.packed_label_ids.pin_memory()
             self.ce_loss_indexes = self.ce_loss_indexes.pin_memory()
             self.ce_loss_weights = self.ce_loss_weights.pin_memory()
+
+        if hasattr(self, 'smoothap_pairs'):
+            for pair in self.smoothap_pairs:
+                for k, v in pair.items():
+                    if isinstance(v, torch.Tensor):
+                        pair[k] = v.pin_memory()
 
         return self
 
@@ -739,6 +763,12 @@ class SimpleCustomBatch:
             self.packed_label_ids = self.packed_label_ids.to(device)
             self.ce_loss_indexes = self.ce_loss_indexes.to(device)
             self.ce_loss_weights = self.ce_loss_weights.to(device)
+
+        if hasattr(self, 'smoothap_pairs'):
+            for pair in self.smoothap_pairs:
+                for k, v in pair.items():
+                    if isinstance(v, torch.Tensor):
+                        pair[k] = v.to(device)
 
         return self
 
@@ -778,6 +808,9 @@ class SimpleCustomBatch:
             data['packed_label_ids'] = self.packed_label_ids
             data['ce_loss_indexes'] = self.ce_loss_indexes
             data['ce_loss_weights'] = self.ce_loss_weights
+
+        if hasattr(self, 'smoothap_pairs'):
+            data['smoothap_pairs'] = self.smoothap_pairs
 
         return data
 

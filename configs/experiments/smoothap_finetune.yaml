@@ -1,0 +1,22 @@
+__base__: "../base.yaml"
+
+training:
+  lora_r: 4
+  lora_num_layers: 4
+  freeze_vit: true
+  lr: 1e-5
+
+loss:
+  cross_entropy:
+    enabled: true
+    weight: 1.0
+    reweighting: false
+  mse:
+    enabled: true
+    weight: 1.0
+  smoothap:
+    enabled: true
+    weight: 0.1
+    temperature: 0.01
+    pos_thresh: 0.005
+    neg_thresh: 0.1
