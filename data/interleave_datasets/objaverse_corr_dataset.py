@@ -109,17 +109,33 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
     # Core: load one view
     # ------------------------------------------------------------------
     def _load_view(self, obj_name, pose_idx):
-        """Return RGB PIL image, 2-D keypoints, 3-D keypoints for one view."""
+        """Return RGB PIL image, 2-D keypoints, 3-D keypoints for one view.
+
+        Returns ``None`` when the image file is missing or the mask has no
+        foreground pixels (rendering failure / fully transparent view).
+        """
         rgb_path = os.path.join(self.data_dir, obj_name, f"color_{pose_idx:06d}.png")
         depth_path = os.path.join(self.data_dir, obj_name, f"depth_{pose_idx:06d}.png")
         mask_path = os.path.join(self.data_dir, obj_name, f"mask_{pose_idx:06d}.png")
 
-        rgb = cv2.imread(rgb_path)[..., ::-1].copy()  # BGR→RGB
-        depth = cv2.imread(depth_path, cv2.IMREAD_ANYDEPTH) / 1000.0
+        rgb = cv2.imread(rgb_path)
+        if rgb is None:
+            return None
+        rgb = rgb[..., ::-1].copy()  # BGR→RGB
+
+        depth = cv2.imread(depth_path, cv2.IMREAD_ANYDEPTH)
+        if depth is None:
+            return None
+        depth = depth / 1000.0
+
         mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
+        if mask is None:
+            return None
 
         # Sample keypoints from mask
         keypoints2d = np.stack(np.where(mask > 0), -1)[:, ::-1]  # (N, 2) x,y
+        if len(keypoints2d) == 0:
+            return None
         replace = len(keypoints2d) < self.num_keypoints
         chosen = np.random.choice(len(keypoints2d), self.num_keypoints, replace=replace)
         keypoints2d = keypoints2d[chosen].astype(np.float32)
@@ -153,8 +169,15 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
         if angle > 120:
             return {}
 
-        pil_1, kp2d_1, kp3d_1 = self._load_view(obj_name, i1)
-        pil_2, kp2d_2, kp3d_2 = self._load_view(obj_name, i2)
+        view1 = self._load_view(obj_name, i1)
+        if view1 is None:
+            return {}
+        pil_1, kp2d_1, kp3d_1 = view1
+
+        view2 = self._load_view(obj_name, i2)
+        if view2 is None:
+            return {}
+        pil_2, kp2d_2, kp3d_2 = view2
 
         # Build data dict using base-class helpers
         data = self._init_data()
