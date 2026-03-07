@@ -505,7 +505,7 @@ def main():
     _smoothap_enabled = False
     if _loss_cfg_str:
         _loss_cfg = _json.loads(_loss_cfg_str)
-        _smoothap_enabled = "smoothap" in _loss_cfg and _loss_cfg["smoothap"].get("enabled", True)
+        _smoothap_enabled = "smoothap" in _loss_cfg and _loss_cfg["smoothap"].get("enabled", False)
 
     if _smoothap_enabled and training_args.freeze_vit and training_args.visual_und:
         from modeling.bagel.lora_siglip import apply_lora_to_siglip
@@ -670,12 +670,13 @@ def main():
                 # Default: equivalent to the original hard-coded logic
                 active_losses = build_losses({
                     "cross_entropy": {
+                        "enabled": True,
                         "weight": training_args.ce_weight,
                         "reweighting": training_args.ce_loss_reweighting,
                     },
                     "mse": {
-                        "weight": training_args.mse_weight,
                         "enabled": training_args.visual_gen,
+                        "weight": training_args.mse_weight,
                     },
                 })
 

@@ -33,12 +33,12 @@ def build_losses(loss_config: dict) -> list:
             "mse":           {"weight": 1.0, ...},
         }
 
-    Keys ``"enabled"`` (default ``True``) and ``"weight"`` (default ``1.0``)
+    Keys ``"enabled"`` (default ``False``) and ``"weight"`` (default ``1.0``)
     are consumed here; everything else is forwarded to the loss constructor.
     """
     losses = []
     for name, params in loss_config.items():
-        if not params.get("enabled", True):
+        if not params.get("enabled", False):
             continue
         if name not in LOSS_REGISTRY:
             raise ValueError(
