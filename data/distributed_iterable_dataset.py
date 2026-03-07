@@ -25,6 +25,8 @@ class DistributedIterableDataset(torch.utils.data.IterableDataset):
             data_paths = sorted(self.data_paths, key=lambda x: (x[0], x[1]))
         elif isinstance(self.data_paths[0], str):
             data_paths = sorted(self.data_paths)
+        elif isinstance(self.data_paths[0], int):
+            data_paths = sorted(self.data_paths)
         else:
             raise ValueError(f"Unknown data_paths type: {type(self.data_paths[0])}")
 
