@@ -20,6 +20,7 @@ loss:
     enabled: true
     weight: 1.0
     reweighting: false
+    cot_loss_weight: 1.0
   mse:
     enabled: true
     weight: 1.0

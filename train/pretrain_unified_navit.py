@@ -290,19 +290,19 @@ class TrainingArguments:
     )
     mse_weight: float = field(
         default=1.0,
-        metadata={"help": "Scaling factor for the image-reconstruction MSE loss term."}
+        metadata={"help": "(DEPRECATED — use loss.mse.weight in YAML config) Scaling factor for the image-reconstruction MSE loss term."}
     )
     ce_weight: float = field(
         default=1.0,
-        metadata={"help": "Scaling factor for the language cross-entropy loss term."}
+        metadata={"help": "(DEPRECATED — use loss.cross_entropy.weight in YAML config) Scaling factor for the language cross-entropy loss term."}
     )
     ce_loss_reweighting: bool = field(
         default=False,
-        metadata={"help": "Reweight CE loss by token importance (provided via ce_loss_weights)."}
+        metadata={"help": "(DEPRECATED — use loss.cross_entropy.reweighting in YAML config) Reweight CE loss by token importance."}
     )
     cot_loss_weight: float = field(
         default=1.0,
-        metadata={"help": "Weight for CoT (think) tokens in CE loss. Set to < 1.0 to reduce supervision on reasoning process."}
+        metadata={"help": "(DEPRECATED — use loss.cross_entropy.cot_loss_weight in YAML config) Weight for CoT (think) tokens in CE loss."}
     )
     expected_num_tokens: int = field(
         default=32768,
@@ -585,8 +585,14 @@ def main():
         dataset_config.text_cond_dropout_prob = model_args.text_cond_dropout_prob
         dataset_config.vae_cond_dropout_prob = model_args.vae_cond_dropout_prob
         dataset_config.vit_cond_dropout_prob = model_args.vit_cond_dropout_prob
-    # Pass cot_loss_weight to dataset config
-    dataset_config.cot_loss_weight = training_args.cot_loss_weight
+    # Pass cot_loss_weight to dataset config (read from LOSS_CONFIG)
+    _loss_cfg_str = os.environ.get("LOSS_CONFIG")
+    if _loss_cfg_str:
+        _loss_cfg = _json.loads(_loss_cfg_str)
+        _ce_cfg = _loss_cfg.get("cross_entropy", {})
+        dataset_config.cot_loss_weight = _ce_cfg.get("cot_loss_weight", 1.0)
+    else:
+        dataset_config.cot_loss_weight = 1.0
     train_dataset = PackedDataset(
         dataset_config,
         tokenizer=tokenizer,
@@ -664,21 +670,12 @@ def main():
         # Build losses once on the first step, then reuse
         if curr_step == train_step:
             _loss_cfg_str = os.environ.get("LOSS_CONFIG")
-            if _loss_cfg_str:
-                active_losses = build_losses(_json.loads(_loss_cfg_str))
-            else:
-                # Default: equivalent to the original hard-coded logic
-                active_losses = build_losses({
-                    "cross_entropy": {
-                        "enabled": True,
-                        "weight": training_args.ce_weight,
-                        "reweighting": training_args.ce_loss_reweighting,
-                    },
-                    "mse": {
-                        "enabled": training_args.visual_gen,
-                        "weight": training_args.mse_weight,
-                    },
-                })
+            if not _loss_cfg_str:
+                raise RuntimeError(
+                    "LOSS_CONFIG environment variable is not set. "
+                    "Please launch via launch.py with a YAML config that includes a 'loss:' section."
+                )
+            active_losses = build_losses(_json.loads(_loss_cfg_str))
 
         loss, loss_log = compute_total_loss(active_losses, loss_dict, loss_context)
 

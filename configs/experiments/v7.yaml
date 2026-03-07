@@ -1,0 +1,22 @@
+__base__: "../base.yaml"
+
+meta:
+  description: "v7 dataset training, add objaverse data to train multiview equivalence"
+  tags: ["co3d", "v7", "objaverse"]
+
+data:
+  dataset_config_file: "./data/configs/co3d_v7.yaml"
+
+training:
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v7"
+  wandb_name: "v7"
+
+
+loss:
+  smoothap:
+    enabled: true
+    weight: 1.0
+    temperature: 0.01
+    pos_thresh: 0.005
+    neg_thresh: 0.1

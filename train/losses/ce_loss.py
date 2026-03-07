@@ -13,8 +13,9 @@ class CrossEntropyLoss:
     Exactly replicates the original hard-coded logic.
     """
 
-    def __init__(self, reweighting: bool = False, **kwargs):
+    def __init__(self, reweighting: bool = False, cot_loss_weight: float = 1.0, **kwargs):
         self.reweighting = reweighting
+        self.cot_loss_weight = cot_loss_weight
 
     def compute(self, loss_raw: dict, context: dict):
         ce = loss_raw.get("ce")

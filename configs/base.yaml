@@ -28,9 +28,6 @@ training:
   total_steps: 3000
   save_every: 200
   log_every: 5
-  ce_weight: 1.0
-  mse_weight: 1.0
-  cot_loss_weight: 1.0
   finetune_from_hf: true
   auto_resume: false
   resume_model_only: true
@@ -42,6 +39,23 @@ training:
   wandb_offline: false
   num_shard: 8
   sharding_strategy: "HYBRID_SHARD"
+
+loss:
+  cross_entropy:
+    enabled: true
+    weight: 1.0
+    reweighting: false
+    cot_loss_weight: 1.0
+  mse:
+    enabled: true
+    weight: 1.0
+  smoothap:
+    enabled: false
+    weight: 1.0
+    temperature: 0.01
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+  
 
 distributed:
   num_gpus: 8

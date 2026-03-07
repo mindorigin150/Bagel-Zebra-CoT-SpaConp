@@ -15,6 +15,5 @@ data:
 
 training:
   resume_from: "/data2/models/BAGEL-7B-MoT"
-  cot_loss_weight: 1.0
   checkpoint_dir: "results/checkpoints_co3d_v5.1/"
   wandb_name: "v5.1-co3d"
