@@ -36,7 +36,7 @@ training:
   results_dir: "results/"
   checkpoint_dir: "results/checkpoints/"
   wandb_project: "spatial-consistency"
-  wandb_offline: false
+  wandb_offline: true
   num_shard: 8
   sharding_strategy: "HYBRID_SHARD"
 
