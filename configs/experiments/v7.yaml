@@ -10,7 +10,7 @@ data:
 training:
   resume_from: "/data2/models/BAGEL-7B-MoT"
   checkpoint_dir: "results/checkpoints_v7"
-  wandb_name: "v7"
+  wandb_name: "bagel_v7"
 
 
 loss:

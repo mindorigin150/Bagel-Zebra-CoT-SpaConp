@@ -57,15 +57,15 @@ DATASET_INFO = {
     },
     'crosspoint_qa': {
         'crosspoint_378k': {
-            'data_dir': "/data2/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K",
+            'data_dir': "/data1/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K",
             'json_path': "/data2/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K/CrossPoint-378K.json",
             # image paths in JSON are like "CrossPoint-378K/image/xxx", so prefix should be one level up
-            'image_prefix_dir': "/data2/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K",
+            'image_prefix_dir': "/data1/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K",
         },
     },
     'objaverse_corr': {
         'objaverse_10k': {
-            'data_dir': '/path/to/objaverse_renderings',
+            'data_dir': '/data1/Bagel-Zebra-CoT-SpaConp/reference/3DCorrEnhance/data/objaverse_renderings',
         },
     },
 }

@@ -45,8 +45,8 @@ objaverse_corr:
   - objaverse_10k
   num_used_data: 10000
   num_keypoints: 3000
-  poses_path: "data/obj_poses.npy"
-  obj_list_path: "data/10k.txt"
+  poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"
+  obj_list_path: "reference/3DCorrEnhance/data/10k.txt"
   weight: 0.5
   is_mandatory: false
   vit_image_transform_args:
