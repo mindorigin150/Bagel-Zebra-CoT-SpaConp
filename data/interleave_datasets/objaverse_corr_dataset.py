@@ -118,6 +118,10 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
         depth_path = os.path.join(self.data_dir, obj_name, f"depth_{pose_idx:06d}.png")
         mask_path = os.path.join(self.data_dir, obj_name, f"mask_{pose_idx:06d}.png")
 
+        # Early exit if files don't exist (avoids OpenCV WARN spam)
+        if not os.path.isfile(rgb_path) or not os.path.isfile(depth_path) or not os.path.isfile(mask_path):
+            return None
+
         rgb = cv2.imread(rgb_path)
         if rgb is None:
             return None
