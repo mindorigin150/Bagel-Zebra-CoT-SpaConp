@@ -1,0 +1,43 @@
+__base__: "../base.yaml"
+
+meta:
+  description: >-
+    v8: 在生成端添加 SmoothAP loss，梯度流经 gen_refine_conv -> LLM -> vae2llm,
+    约束生成图片的几何一致性。同时保留 ViT 端的 SmoothAP。
+  tags: ["co3d", "v8", "objaverse", "gen_smoothap"]
+
+data:
+  dataset_config_file: "./data/configs/co3d_v8.yaml"
+
+training:
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v8"
+  wandb_name: "bagel_v8"
+  freeze_vit: true
+
+loss:
+  smoothap:
+    enabled: true
+    weight: 1.0
+    temperature: 0.1
+    temp_schedule: "cosine"
+    temp_start: 0.1
+    temp_end: 0.01
+    temp_steps: 250
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 500
+
+  gen_smoothap:
+    enabled: true
+    weight: 0.5
+    temperature: 0.1
+    temp_schedule: "cosine"
+    temp_start: 0.1
+    temp_end: 0.01
+    temp_steps: 500
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 500

@@ -636,11 +636,12 @@ def main():
         data_indexes = data.pop('batch_data_indexes', None)
         ce_loss_weights = data.pop('ce_loss_weights', None)
         smoothap_pairs = data.pop('smoothap_pairs', None)
+        gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
             if training_args.visual_gen:
                 with torch.no_grad():
                     data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
-            loss_dict = fsdp_model(**data, smoothap_pairs=smoothap_pairs)
+            loss_dict = fsdp_model(**data, smoothap_pairs=smoothap_pairs, gen_smoothap_pairs=gen_smoothap_pairs)
 
         # --- Loss computation via modular loss system ---
         loss_context = {"device": device, "world_size": dist.get_world_size()}
@@ -695,6 +696,10 @@ def main():
             loss_dict["smoothap"] = loss_log["smoothap"]
         else:
             loss_dict["smoothap"] = torch.tensor(0, device=device)
+        if "gen_smoothap" in loss_log:
+            loss_dict["gen_smoothap"] = loss_log["gen_smoothap"]
+        else:
+            loss_dict["gen_smoothap"] = torch.tensor(0, device=device)
 
         # Skip training step if loss is NaN
         if torch.isnan(loss):

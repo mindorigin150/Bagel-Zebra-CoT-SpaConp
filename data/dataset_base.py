@@ -194,6 +194,7 @@ class PackedDataset(torch.utils.data.IterableDataset):
             packed_vit_position_ids     = list(),
             packed_vit_token_indexes    = list(),
             smoothap_pairs              = list(),
+            gen_smoothap_pairs          = list(),
         )
         return sequence_status
 
@@ -249,6 +250,10 @@ class PackedDataset(torch.utils.data.IterableDataset):
         # SmoothAP multiview pairs
         if len(sequence_status['smoothap_pairs']) > 0:
             data['smoothap_pairs'] = sequence_status['smoothap_pairs']
+
+        # Gen SmoothAP multiview pairs (generation-side)
+        if len(sequence_status['gen_smoothap_pairs']) > 0:
+            data['gen_smoothap_pairs'] = sequence_status['gen_smoothap_pairs']
 
         # Debug printing for rank 0
         # if self.local_rank == 0:
@@ -644,6 +649,15 @@ class PackedDataset(torch.utils.data.IterableDataset):
             pair_data['vit_image_idx_2'] = num_vit_images - 1
             sequence_status['smoothap_pairs'].append(pair_data)
 
+        # --- Gen SmoothAP pair metadata (generation-side) ---
+        if 'gen_smoothap_data' in sample:
+            pair_data = sample['gen_smoothap_data']
+            # The two views are the last two VAE images added.
+            num_vae_images = len(sequence_status['vae_latent_shapes'])
+            pair_data['vae_image_idx_1'] = num_vae_images - 2
+            pair_data['vae_image_idx_2'] = num_vae_images - 1
+            sequence_status['gen_smoothap_pairs'].append(pair_data)
+
         sequence_status['curr'] = curr
         sequence_status['sample_lens'].append(sample_lens)
         # prepare attention mask
@@ -700,6 +714,9 @@ class SimpleCustomBatch:
         if "smoothap_pairs" in data.keys():
             self.smoothap_pairs = data["smoothap_pairs"]
 
+        if "gen_smoothap_pairs" in data.keys():
+            self.gen_smoothap_pairs = data["gen_smoothap_pairs"]
+
     def pin_memory(self):
         self.packed_text_ids = self.packed_text_ids.pin_memory()
         self.packed_text_indexes = self.packed_text_indexes.pin_memory()
@@ -730,6 +747,12 @@ class SimpleCustomBatch:
 
         if hasattr(self, 'smoothap_pairs'):
             for pair in self.smoothap_pairs:
+                for k, v in pair.items():
+                    if isinstance(v, torch.Tensor):
+                        pair[k] = v.pin_memory()
+
+        if hasattr(self, 'gen_smoothap_pairs'):
+            for pair in self.gen_smoothap_pairs:
                 for k, v in pair.items():
                     if isinstance(v, torch.Tensor):
                         pair[k] = v.pin_memory()
@@ -766,6 +789,12 @@ class SimpleCustomBatch:
 
         if hasattr(self, 'smoothap_pairs'):
             for pair in self.smoothap_pairs:
+                for k, v in pair.items():
+                    if isinstance(v, torch.Tensor):
+                        pair[k] = v.to(device)
+
+        if hasattr(self, 'gen_smoothap_pairs'):
+            for pair in self.gen_smoothap_pairs:
                 for k, v in pair.items():
                     if isinstance(v, torch.Tensor):
                         pair[k] = v.to(device)
@@ -811,6 +840,9 @@ class SimpleCustomBatch:
 
         if hasattr(self, 'smoothap_pairs'):
             data['smoothap_pairs'] = self.smoothap_pairs
+
+        if hasattr(self, 'gen_smoothap_pairs'):
+            data['gen_smoothap_pairs'] = self.gen_smoothap_pairs
 
         return data
 

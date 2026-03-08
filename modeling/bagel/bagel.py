@@ -37,6 +37,7 @@ class BagelConfig(PretrainedConfig):
         connector_act="gelu_pytorch_tanh",
         interpolate_pos=False,
         timestep_shift=1.0,
+        gen_smoothap_dim=256,
         **kwargs
     ):
         super().__init__(**kwargs)
@@ -51,6 +52,7 @@ class BagelConfig(PretrainedConfig):
         self.connector_act = connector_act
         self.interpolate_pos = interpolate_pos
         self.timestep_shift = timestep_shift
+        self.gen_smoothap_dim = gen_smoothap_dim
 
 
 class Bagel(PreTrainedModel):
@@ -75,6 +77,13 @@ class Bagel(PreTrainedModel):
             self.vae2llm = nn.Linear(self.patch_latent_dim, self.hidden_size)
             self.llm2vae = nn.Linear(self.hidden_size, self.patch_latent_dim)
             self.latent_pos_embed = PositionEmbedding(self.max_latent_size, self.hidden_size)
+            # Bottleneck conv for generation-side SmoothAP
+            self.gen_smoothap_dim = getattr(config, 'gen_smoothap_dim', 256)
+            self.gen_refine_conv = nn.Sequential(
+                nn.Conv2d(self.hidden_size, self.gen_smoothap_dim, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(self.gen_smoothap_dim, self.gen_smoothap_dim, kernel_size=3, stride=1, padding=1),
+            )
 
         if config.visual_und:
             self.vit_model = vit_model
@@ -128,6 +137,8 @@ class Bagel(PreTrainedModel):
         mse_loss_indexes: Optional[torch.BoolTensor] = None,
         # for SmoothAP multiview equivariance
         smoothap_pairs: Optional[List[dict]] = None,
+        # for generation-side SmoothAP
+        gen_smoothap_pairs: Optional[List[dict]] = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -230,6 +241,15 @@ class Bagel(PreTrainedModel):
             **extra_inputs,
         )
 
+        # === Generation-side SmoothAP feature extraction ===
+        gen_smoothap_output = None
+        if (self.config.visual_gen and gen_smoothap_pairs is not None
+                and len(gen_smoothap_pairs) > 0):
+            gen_smoothap_output = self._compute_gen_smoothap(
+                last_hidden_state, packed_vae_token_indexes,
+                patchified_vae_latent_shapes, gen_smoothap_pairs,
+            )
+
         mse = None
         if self.config.visual_gen:
             packed_mse_preds = self.llm2vae(last_hidden_state[mse_loss_indexes])
@@ -242,7 +262,7 @@ class Bagel(PreTrainedModel):
             packed_ce_preds = self.language_model.lm_head(last_hidden_state[ce_loss_indexes])
             ce = F.cross_entropy(packed_ce_preds, packed_label_ids, reduction="none")
 
-        return dict(mse=mse, ce=ce, smoothap=smoothap_output)
+        return dict(mse=mse, ce=ce, smoothap=smoothap_output, gen_smoothap=gen_smoothap_output)
 
     # ------------------------------------------------------------------
     # SmoothAP helper
@@ -281,6 +301,60 @@ class Bagel(PreTrainedModel):
             pts2d_2 = pair['pts2d_2'].unsqueeze(0)
             desc_1 = interpolate_features(feat1, pts2d_1, h1 * 14, w1 * 14, normalize=True)
             desc_2 = interpolate_features(feat2, pts2d_2, h2 * 14, w2 * 14, normalize=True)
+
+            results.append({
+                'desc_1': desc_1.permute(0, 2, 1),   # (1, K, C)
+                'desc_2': desc_2.permute(0, 2, 1),
+                'pts3d_1': pair['pts3d_1'].unsqueeze(0),
+                'pts3d_2': pair['pts3d_2'].unsqueeze(0),
+            })
+
+        return {
+            'desc_1': torch.cat([r['desc_1'] for r in results], 0),
+            'desc_2': torch.cat([r['desc_2'] for r in results], 0),
+            'pts3d_1': torch.cat([r['pts3d_1'] for r in results], 0),
+            'pts3d_2': torch.cat([r['pts3d_2'] for r in results], 0),
+        }
+
+    # ------------------------------------------------------------------
+    # Generation-side SmoothAP helper
+    # ------------------------------------------------------------------
+    def _compute_gen_smoothap(self, last_hidden_state, packed_vae_token_indexes,
+                              patchified_vae_latent_shapes, gen_smoothap_pairs):
+        """Extract per-keypoint descriptors from LLM hidden states at VAE positions.
+
+        Similar to ``_compute_smoothap`` but operates on the generation side:
+        extracts hidden states at VAE token positions, applies ``gen_refine_conv``
+        (bottleneck 3584->256), and interpolates to keypoint locations in the
+        VAE latent grid.
+        """
+        from .interpolate_features import interpolate_features
+
+        # Extract VAE-position hidden states
+        vae_hidden = last_hidden_state[packed_vae_token_indexes]  # (N_total, hidden_size)
+
+        # Split by image using latent shapes
+        seqlens = [h * w for h, w in patchified_vae_latent_shapes]
+        features_per_image = vae_hidden.split(seqlens)
+
+        results = []
+        for pair in gen_smoothap_pairs:
+            idx1, idx2 = pair['vae_image_idx_1'], pair['vae_image_idx_2']
+            h1, w1 = pair['latent_h_1'], pair['latent_w_1']
+            h2, w2 = pair['latent_h_2'], pair['latent_w_2']
+
+            # Reshape to (1, C, H, W) and apply gen_refine_conv
+            feat1 = features_per_image[idx1].reshape(1, h1, w1, -1).permute(0, 3, 1, 2)
+            feat1 = self.gen_refine_conv(feat1)
+            feat2 = features_per_image[idx2].reshape(1, h2, w2, -1).permute(0, 3, 1, 2)
+            feat2 = self.gen_refine_conv(feat2)
+
+            # Interpolate to keypoint positions
+            # Keypoints are in latent grid coords, so patch_size=1, stride=1
+            pts2d_1 = pair['pts2d_1'].unsqueeze(0)  # (1, K, 2)
+            pts2d_2 = pair['pts2d_2'].unsqueeze(0)
+            desc_1 = interpolate_features(feat1, pts2d_1, h1, w1, normalize=True, patch_size=1, stride=1)
+            desc_2 = interpolate_features(feat2, pts2d_2, h2, w2, normalize=True, patch_size=1, stride=1)
 
             results.append({
                 'desc_1': desc_1.permute(0, 2, 1),   # (1, K, C)
