@@ -1,0 +1,34 @@
+__base__: "../base.yaml"
+
+meta:
+  description: >-
+    v7.1 dataset training, add objaverse data to train multiview equivalence;
+    v7.1 比 v7 增加了 max_neg_per_pos ，限制负样本数，从而防止负样本淹没正样本;
+    增加了 freeze_vit: true ，只用 lora 更新，防止 vit 参数太大导致无法有效更新；
+    v7.1 按照原始论文中的方法，只对 vit 部分做更新，梯度没有走生成分支，后续在 v8 中尝试对 generated image 做这个 loss 从而试图让梯度流经生成分支；
+    原始论文中 temperature 使用 0.01 ，但是在这里如果刚开始 0.01 的话 loss 一直是 0.5 附近完全没有梯度；如果将 loss 改成 0.1 则一开始从 0.9 开始下降，但是下降到 0.5 左右会瓶颈，仍然无法继续下降 -> 添加 temperature scheduler ，让 temperature 从 0.1 衰减到某个值
+  tags: ["co3d", "v7.1", "objaverse"]
+
+data:
+  dataset_config_file: "./data/configs/co3d_v7.yaml"
+
+training:
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v7.1"
+  wandb_name: "bagel_v7.1"
+  freeze_vit: true
+
+
+loss:
+  smoothap:
+    enabled: true
+    weight: 1.0
+    temperature: 0.1          # fallback when temp_schedule is not set
+    temp_schedule: "cosine"   # cosine annealing: temp_start → temp_end
+    temp_start: 0.1
+    temp_end: 0.01
+    temp_steps: 250          # anneal over first 1000 steps, then hold temp_end
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 500

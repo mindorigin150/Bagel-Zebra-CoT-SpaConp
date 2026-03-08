@@ -11,6 +11,8 @@ Memory-safe implementation:
    sigmoid ranking, which is the actual OOM bottleneck.
 """
 
+import math
+
 import torch
 from train.losses import register_loss
 
@@ -44,13 +46,31 @@ class SmoothAPLoss:
     def __init__(self, temperature: float = 0.01, pos_thresh: float = 5e-3,
                  neg_thresh: float = 0.1, chunk_size: int = 256,
                  max_pos_per_chunk: int = 128, max_neg_per_pos: int = 0,
+                 temp_schedule=None, temp_start=None, temp_end=None,
+                 temp_steps=None,
                  **kwargs):
         self.temperature = temperature
+        self.temp_schedule = temp_schedule        # None | "linear" | "cosine"
+        self.temp_start = temp_start or temperature
+        self.temp_end = temp_end or temperature
+        self.temp_steps = temp_steps              # None = use total_steps
         self.pos_thresh = pos_thresh
         self.neg_thresh = neg_thresh
         self.chunk_size = chunk_size
         self.max_pos_per_chunk = max_pos_per_chunk
         self.max_neg_per_pos = max_neg_per_pos  # 0 = use all negatives
+
+    def _get_temperature(self, context):
+        """Return current temperature, optionally annealed by schedule."""
+        if self.temp_schedule is None:
+            return self.temperature
+        total = self.temp_steps or context.get("total_steps", 1)
+        t = min(context.get("curr_step", 0) / max(total, 1), 1.0)
+        if self.temp_schedule == "cosine":
+            return self.temp_end + 0.5 * (self.temp_start - self.temp_end) * (1 + math.cos(math.pi * t))
+        elif self.temp_schedule == "linear":
+            return self.temp_start + (self.temp_end - self.temp_start) * t
+        raise ValueError(f"Unknown temp_schedule: {self.temp_schedule}")
 
     def compute(self, loss_raw: dict, context: dict):
         smoothap_data = loss_raw.get("smoothap")
@@ -65,6 +85,7 @@ class SmoothAPLoss:
         B, K, C = desc_1.shape
         chunk = self.chunk_size
         max_pos = self.max_pos_per_chunk
+        temp = self._get_temperature(context)
 
         all_ap = []
 
@@ -111,17 +132,17 @@ class SmoothAPLoss:
                     neg_mask = neg_mask[:, col_perm]
 
             # Direction 1  (reference finetune.py L206-L209)
-            rpos = _sigmoid(pos_sim - 1., temp=self.temperature) + 1
+            rpos = _sigmoid(pos_sim - 1., temp=temp) + 1
             rall = rpos + torch.sum(
-                _sigmoid(sim_rows - 1., temp=self.temperature) * neg_mask.float(),
+                _sigmoid(sim_rows - 1., temp=temp) * neg_mask.float(),
                 -1,
             )
             ap1 = rpos / rall
 
             # Direction 2  (reference finetune.py L212-L215)
-            rpos2 = _sigmoid(1. - pos_sim, temp=self.temperature) + 1
+            rpos2 = _sigmoid(1. - pos_sim, temp=temp) + 1
             rall2 = rpos2 + torch.sum(
-                _sigmoid(sim_rows - pos_sim[:, None]) * neg_mask.float(),
+                _sigmoid(sim_rows - pos_sim[:, None], temp=temp) * neg_mask.float(),
                 -1,
             )
             ap2 = rpos2 / rall2

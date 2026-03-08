@@ -644,6 +644,8 @@ def main():
 
         # --- Loss computation via modular loss system ---
         loss_context = {"device": device, "world_size": dist.get_world_size()}
+        loss_context["curr_step"] = curr_step
+        loss_context["total_steps"] = training_args.total_steps
 
         # CE token statistics
         if loss_dict["ce"] is not None:
