@@ -54,7 +54,7 @@ DATASET_INFO = {
     },
     'mindcube_text_cot_jsonl': {
         'mindcube_text_cot_v6': {
-            'data_dir': '/root/lxy/Spatial-Consistency-Bench/MindCube'
+            'data_dir': '/root/ybq/Spatial-Consistency-Bench/MindCube'
         }
     },
     'crosspoint_qa': {

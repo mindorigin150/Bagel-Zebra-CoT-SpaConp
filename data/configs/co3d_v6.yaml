@@ -45,8 +45,8 @@ mindcube_text_cot_jsonl:
   dataset_names:
   - mindcube_text_cot_v6
   jsonl_path_list:
-    - "/root/lxy/Spatial-Consistency-Bench/MindCube/data/prompts/general/MindCube_train_ff_rsn.jsonl"
-  image_prefix_dir: "/root/lxy/Spatial-Consistency-Bench/MindCube/data"
+    - "/root/ybq/Spatial-Consistency-Bench/MindCube/data/prompts/general/MindCube_train_ff_rsn.jsonl"
+  image_prefix_dir: "/root/ybq/Spatial-Consistency-Bench/MindCube/data"
   num_used_data: None
   weight: 1.0
   is_mandatory: true

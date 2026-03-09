@@ -14,11 +14,13 @@ training:
   checkpoint_dir: "results/checkpoints_v8"
   wandb_name: "bagel_v8"
   freeze_vit: true
+  lora_r: 16
+  lora_num_layers: 8
 
 loss:
   smoothap:
     enabled: true
-    weight: 1.0
+    weight: 0.5
     temperature: 0.1
     temp_schedule: "cosine"
     temp_start: 0.1
