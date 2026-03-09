@@ -168,11 +168,11 @@ class ObjaverseGenCorrIterableDataset(InterleavedBaseIterableDataset, Distribute
         # Placeholder text (no loss)
         data = self._add_text(data, "Multiview correspondence sample.", need_loss=False, enable_cfg=False)
 
-        # View 1 as vae_image (with loss=1 so it participates in MSE)
+        # View 1 as vae_image (loss=0: no MSE, only SmoothAP uses these)
         data['sequence_plan'].append({
             'type': 'vae_image',
             'enable_cfg': 0,
-            'loss': 1,
+            'loss': 0,
             'special_token_loss': 0,
             'special_token_label': None,
         })
@@ -183,11 +183,11 @@ class ObjaverseGenCorrIterableDataset(InterleavedBaseIterableDataset, Distribute
         data['num_tokens'] += latent_h_1 * latent_w_1
         data['image_tensor_list'].append(image_tensor_1)
 
-        # View 2 as vae_image (with loss=1 so it participates in MSE)
+        # View 2 as vae_image (loss=0: no MSE, only SmoothAP uses these)
         data['sequence_plan'].append({
             'type': 'vae_image',
             'enable_cfg': 0,
-            'loss': 1,
+            'loss': 0,
             'special_token_loss': 0,
             'special_token_label': None,
         })
