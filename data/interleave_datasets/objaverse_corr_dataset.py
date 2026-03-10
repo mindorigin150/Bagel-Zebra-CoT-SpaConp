@@ -1,9 +1,10 @@
 """Objaverse multi-view correspondence dataset for SmoothAP training.
 
-Produces pairs of rendered views of the same 3D object together with
-2D↔3D keypoint correspondences.  Each sample yields two ``vit_image``
+Produces N rendered views of the same 3D object together with
+2D↔3D keypoint correspondences.  Each sample yields N ``vit_image``
 entries (one per view) plus a ``smoothap_data`` dict consumed by the
-SmoothAP loss branch.
+SmoothAP loss branch.  The downstream loss enumerates all C(N,2) view
+pairs; the loss function itself is unchanged.
 
 Data layout (on disk)::
 
@@ -62,6 +63,7 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
         data_dir_list,
         num_used_data=10000,
         num_keypoints=3000,
+        num_views=2,
         local_rank=0,
         world_size=1,
         num_workers=8,
@@ -77,6 +79,7 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
         self.tokenizer = tokenizer
         self.data_status = data_status
         self.num_keypoints = num_keypoints
+        self.num_views = num_views
 
         # Camera intrinsics (Objaverse convention)
         self.intrinsic = np.array([
@@ -154,98 +157,74 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
     # parse_row: produce a sample dict
     # ------------------------------------------------------------------
     def parse_row(self, obj_index):
-        """Build a sample with two views of the same object."""
+        """Build a sample with N views of the same object."""
+        from itertools import combinations
+
         obj_name = self.obj_names[obj_index]
         num_poses = self.poses.shape[0]
+        N = self.num_views
 
-        # Pick two different poses
-        i1 = np.random.randint(num_poses)
-        i2 = np.random.randint(num_poses)
-        while i2 == i1:
-            i2 = np.random.randint(num_poses)
-
-        # Optionally filter by relative angle (skip pairs > 120°)
-        rot1 = self.poses[i1][:3, :3]
-        rot2 = self.poses[i2][:3, :3]
-        angle = np.rad2deg(
-            np.arccos(np.clip((np.trace(rot1 @ rot2.T) - 1) / 2, -1.0, 1.0))
-        )
-        if angle > 120:
+        # 1) Pick N different poses
+        if num_poses < N:
             return {}
+        pose_indices = np.random.choice(num_poses, size=N, replace=False)
 
-        view1 = self._load_view(obj_name, i1)
-        if view1 is None:
-            return {}
-        pil_1, kp2d_1, kp3d_1 = view1
+        # 2) Angle filter: all C(N,2) pairs must have angle <= 120°
+        for i, j in combinations(range(N), 2):
+            rot_i = self.poses[pose_indices[i]][:3, :3]
+            rot_j = self.poses[pose_indices[j]][:3, :3]
+            cos_val = np.clip((np.trace(rot_i @ rot_j.T) - 1) / 2, -1.0, 1.0)
+            if np.rad2deg(np.arccos(cos_val)) > 120:
+                return {}
 
-        view2 = self._load_view(obj_name, i2)
-        if view2 is None:
-            return {}
-        pil_2, kp2d_2, kp3d_2 = view2
+        # 3) Load N views
+        views = []
+        for idx in pose_indices:
+            v = self._load_view(obj_name, idx)
+            if v is None:
+                return {}
+            views.append(v)
 
-        # Build data dict using base-class helpers
+        # 4) Build data dict
         data = self._init_data()
 
         # Placeholder text (no loss) — needed so the sequence has at least
         # one text segment for the packing logic.
-        data = self._add_text(data, "Multiview correspondence sample.", need_loss=False, enable_cfg=False)
+        data = self._add_text(data, "Multiview correspondence sample.",
+                              need_loss=False, enable_cfg=False)
 
-        # View 1 as vit_image
-        data['sequence_plan'].append({
-            'type': 'vit_image',
-            'enable_cfg': 0,
-            'loss': 0,
-            'special_token_loss': 0,
-            'special_token_label': None,
-        })
-        vit_tensor_1 = self.vit_transform(pil_1)
-        h1, w1 = vit_tensor_1.shape[1:]
-        patch_h_1 = h1 // 14
-        patch_w_1 = w1 // 14
-        data['num_tokens'] += patch_h_1 * patch_w_1
-        data['image_tensor_list'].append(vit_tensor_1)
-
-        # View 2 as vit_image
-        data['sequence_plan'].append({
-            'type': 'vit_image',
-            'enable_cfg': 0,
-            'loss': 0,
-            'special_token_loss': 0,
-            'special_token_label': None,
-        })
-        vit_tensor_2 = self.vit_transform(pil_2)
-        h2, w2 = vit_tensor_2.shape[1:]
-        patch_h_2 = h2 // 14
-        patch_w_2 = w2 // 14
-        data['num_tokens'] += patch_h_2 * patch_w_2
-        data['image_tensor_list'].append(vit_tensor_2)
-
-        # Scale keypoints to the *resized* image coordinate system
+        patch_dims = []
+        scaled_kp2d_list = []
+        kp3d_list = []
         orig_h, orig_w = 512, 512  # Objaverse renders are 512×512
-        scale_x_1 = (patch_w_1 * 14) / orig_w
-        scale_y_1 = (patch_h_1 * 14) / orig_h
-        scale_x_2 = (patch_w_2 * 14) / orig_w
-        scale_y_2 = (patch_h_2 * 14) / orig_h
 
-        scaled_kp2d_1 = kp2d_1.copy()
-        scaled_kp2d_1[:, 0] *= scale_x_1
-        scaled_kp2d_1[:, 1] *= scale_y_1
+        for pil_img, kp2d, kp3d in views:
+            data['sequence_plan'].append({
+                'type': 'vit_image',
+                'enable_cfg': 0,
+                'loss': 0,
+                'special_token_loss': 0,
+                'special_token_label': None,
+            })
+            vit_tensor = self.vit_transform(pil_img)
+            h, w = vit_tensor.shape[1:]
+            ph, pw = h // 14, w // 14
+            data['num_tokens'] += ph * pw
+            data['image_tensor_list'].append(vit_tensor)
+            patch_dims.append((ph, pw))
 
-        scaled_kp2d_2 = kp2d_2.copy()
-        scaled_kp2d_2[:, 0] *= scale_x_2
-        scaled_kp2d_2[:, 1] *= scale_y_2
+            scaled = kp2d.copy()
+            scaled[:, 0] *= (pw * 14) / orig_w
+            scaled[:, 1] *= (ph * 14) / orig_h
+            scaled_kp2d_list.append(torch.from_numpy(scaled).float())
+            kp3d_list.append(torch.from_numpy(kp3d).float())
 
         data['smoothap_data'] = {
-            'pts2d_1': torch.from_numpy(scaled_kp2d_1).float(),
-            'pts2d_2': torch.from_numpy(scaled_kp2d_2).float(),
-            'pts3d_1': torch.from_numpy(kp3d_1).float(),
-            'pts3d_2': torch.from_numpy(kp3d_2).float(),
-            'patch_h_1': patch_h_1,
-            'patch_w_1': patch_w_1,
-            'patch_h_2': patch_h_2,
-            'patch_w_2': patch_w_2,
+            'num_views': N,
+            'pts2d_list': scaled_kp2d_list,   # list of N × (K, 2) tensors
+            'pts3d_list': kp3d_list,           # list of N × (K, 3) tensors
+            'patch_dims': patch_dims,          # list of N × (ph, pw) tuples
         }
-
         return data
 
     # ------------------------------------------------------------------

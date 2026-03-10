@@ -270,44 +270,46 @@ class Bagel(PreTrainedModel):
     def _compute_smoothap(self, packed_vit_features, vit_token_seqlens, smoothap_pairs):
         """Extract per-keypoint descriptors for the SmoothAP loss.
 
-        1. Split *packed_vit_features* into per-image features using
-           *vit_token_seqlens*.
-        2. For each pair in *smoothap_pairs*, reshape to a 2-D grid, apply
-           ``refine_conv``, and bilinear-interpolate to keypoint locations.
-        3. L2-normalise.
+        Supports N-view groups: for each group, compute descriptors once per
+        view via ``refine_conv`` + bilinear interpolation, then enumerate all
+        C(N,2) pairs.  This avoids redundant ``refine_conv`` calls when N > 2.
 
         Returns a dict with ``desc_{1,2}`` and ``pts3d_{1,2}`` tensors
-        batched across pairs.
+        batched across all pairs from all groups.
         """
         from .interpolate_features import interpolate_features
+        from itertools import combinations
 
         # Split packed features → per-image list
         features_per_image = packed_vit_features.split(vit_token_seqlens.tolist())
 
         results = []
-        for pair in smoothap_pairs:
-            idx1, idx2 = pair['vit_image_idx_1'], pair['vit_image_idx_2']
-            h1, w1 = pair['patch_h_1'], pair['patch_w_1']
-            h2, w2 = pair['patch_h_2'], pair['patch_w_2']
+        for group in smoothap_pairs:
+            N = group['num_views']
+            indices = group['vit_image_indices']
+            patch_dims = group['patch_dims']
+            pts2d_list = group['pts2d_list']
+            pts3d_list = group['pts3d_list']
 
-            # reshape to 2-D → refine_conv
-            feat1 = features_per_image[idx1].reshape(1, h1, w1, -1).permute(0, 3, 1, 2)
-            feat1 = self.refine_conv(feat1)
-            feat2 = features_per_image[idx2].reshape(1, h2, w2, -1).permute(0, 3, 1, 2)
-            feat2 = self.refine_conv(feat2)
+            # Pre-compute descriptor for each view (only N refine_conv calls)
+            descs = []
+            for v in range(N):
+                idx = indices[v]
+                h, w = patch_dims[v]
+                feat = features_per_image[idx].reshape(1, h, w, -1).permute(0, 3, 1, 2)
+                feat = self.refine_conv(feat)
+                pts2d = pts2d_list[v].unsqueeze(0)
+                desc = interpolate_features(feat, pts2d, h * 14, w * 14, normalize=True)
+                descs.append(desc.permute(0, 2, 1))     # (1, K, C)
 
-            # Interpolate to keypoint positions
-            pts2d_1 = pair['pts2d_1'].unsqueeze(0)  # (1, K, 2)
-            pts2d_2 = pair['pts2d_2'].unsqueeze(0)
-            desc_1 = interpolate_features(feat1, pts2d_1, h1 * 14, w1 * 14, normalize=True)
-            desc_2 = interpolate_features(feat2, pts2d_2, h2 * 14, w2 * 14, normalize=True)
-
-            results.append({
-                'desc_1': desc_1.permute(0, 2, 1),   # (1, K, C)
-                'desc_2': desc_2.permute(0, 2, 1),
-                'pts3d_1': pair['pts3d_1'].unsqueeze(0),
-                'pts3d_2': pair['pts3d_2'].unsqueeze(0),
-            })
+            # Enumerate C(N,2) pairs, reusing descriptors
+            for i, j in combinations(range(N), 2):
+                results.append({
+                    'desc_1': descs[i],
+                    'desc_2': descs[j],
+                    'pts3d_1': pts3d_list[i].unsqueeze(0),
+                    'pts3d_2': pts3d_list[j].unsqueeze(0),
+                })
 
         return {
             'desc_1': torch.cat([r['desc_1'] for r in results], 0),
@@ -323,12 +325,12 @@ class Bagel(PreTrainedModel):
                               patchified_vae_latent_shapes, gen_smoothap_pairs):
         """Extract per-keypoint descriptors from LLM hidden states at VAE positions.
 
-        Similar to ``_compute_smoothap`` but operates on the generation side:
-        extracts hidden states at VAE token positions, applies ``gen_refine_conv``
-        (bottleneck 3584->256), and interpolates to keypoint locations in the
-        VAE latent grid.
+        Supports N-view groups: for each group, compute descriptors once per
+        view via ``gen_refine_conv`` + bilinear interpolation, then enumerate
+        all C(N,2) pairs.
         """
         from .interpolate_features import interpolate_features
+        from itertools import combinations
 
         # Extract VAE-position hidden states
         vae_hidden = last_hidden_state[packed_vae_token_indexes]  # (N_total, hidden_size)
@@ -338,30 +340,33 @@ class Bagel(PreTrainedModel):
         features_per_image = vae_hidden.split(seqlens)
 
         results = []
-        for pair in gen_smoothap_pairs:
-            idx1, idx2 = pair['vae_image_idx_1'], pair['vae_image_idx_2']
-            h1, w1 = pair['latent_h_1'], pair['latent_w_1']
-            h2, w2 = pair['latent_h_2'], pair['latent_w_2']
+        for group in gen_smoothap_pairs:
+            N = group['num_views']
+            indices = group['vae_image_indices']
+            latent_dims = group['latent_dims']
+            pts2d_list = group['pts2d_list']
+            pts3d_list = group['pts3d_list']
 
-            # Reshape to (1, C, H, W) and apply gen_refine_conv
-            feat1 = features_per_image[idx1].reshape(1, h1, w1, -1).permute(0, 3, 1, 2)
-            feat1 = self.gen_refine_conv(feat1)
-            feat2 = features_per_image[idx2].reshape(1, h2, w2, -1).permute(0, 3, 1, 2)
-            feat2 = self.gen_refine_conv(feat2)
+            # Pre-compute descriptor for each view (only N gen_refine_conv calls)
+            descs = []
+            for v in range(N):
+                idx = indices[v]
+                h, w = latent_dims[v]
+                feat = features_per_image[idx].reshape(1, h, w, -1).permute(0, 3, 1, 2)
+                feat = self.gen_refine_conv(feat)
+                pts2d = pts2d_list[v].unsqueeze(0)
+                desc = interpolate_features(feat, pts2d, h, w, normalize=True,
+                                            patch_size=1, stride=1)
+                descs.append(desc.permute(0, 2, 1))     # (1, K, C)
 
-            # Interpolate to keypoint positions
-            # Keypoints are in latent grid coords, so patch_size=1, stride=1
-            pts2d_1 = pair['pts2d_1'].unsqueeze(0)  # (1, K, 2)
-            pts2d_2 = pair['pts2d_2'].unsqueeze(0)
-            desc_1 = interpolate_features(feat1, pts2d_1, h1, w1, normalize=True, patch_size=1, stride=1)
-            desc_2 = interpolate_features(feat2, pts2d_2, h2, w2, normalize=True, patch_size=1, stride=1)
-
-            results.append({
-                'desc_1': desc_1.permute(0, 2, 1),   # (1, K, C)
-                'desc_2': desc_2.permute(0, 2, 1),
-                'pts3d_1': pair['pts3d_1'].unsqueeze(0),
-                'pts3d_2': pair['pts3d_2'].unsqueeze(0),
-            })
+            # Enumerate C(N,2) pairs, reusing descriptors
+            for i, j in combinations(range(N), 2):
+                results.append({
+                    'desc_1': descs[i],
+                    'desc_2': descs[j],
+                    'pts3d_1': pts3d_list[i].unsqueeze(0),
+                    'pts3d_2': pts3d_list[j].unsqueeze(0),
+                })
 
         return {
             'desc_1': torch.cat([r['desc_1'] for r in results], 0),

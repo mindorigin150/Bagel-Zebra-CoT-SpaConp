@@ -639,23 +639,22 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 split_lens.append(curr_split_len)
                 sample_lens += curr_split_len
 
-        # --- SmoothAP pair metadata ---
+        # --- SmoothAP multi-view metadata ---
         if 'smoothap_data' in sample:
             pair_data = sample['smoothap_data']
-            # Record which vit images in the packed sequence correspond to this pair.
-            # The two views are the last two entries added to vit_token_seqlens.
+            N = pair_data['num_views']
+            # The last N vit images in the packed sequence belong to this sample.
             num_vit_images = len(sequence_status['vit_token_seqlens'])
-            pair_data['vit_image_idx_1'] = num_vit_images - 2
-            pair_data['vit_image_idx_2'] = num_vit_images - 1
+            pair_data['vit_image_indices'] = list(range(num_vit_images - N, num_vit_images))
             sequence_status['smoothap_pairs'].append(pair_data)
 
-        # --- Gen SmoothAP pair metadata (generation-side) ---
+        # --- Gen SmoothAP multi-view metadata (generation-side) ---
         if 'gen_smoothap_data' in sample:
             pair_data = sample['gen_smoothap_data']
-            # The two views are the last two VAE images added.
+            N = pair_data['num_views']
+            # The last N VAE images in the packed sequence belong to this sample.
             num_vae_images = len(sequence_status['vae_latent_shapes'])
-            pair_data['vae_image_idx_1'] = num_vae_images - 2
-            pair_data['vae_image_idx_2'] = num_vae_images - 1
+            pair_data['vae_image_indices'] = list(range(num_vae_images - N, num_vae_images))
             sequence_status['gen_smoothap_pairs'].append(pair_data)
 
         sequence_status['curr'] = curr
@@ -750,12 +749,16 @@ class SimpleCustomBatch:
                 for k, v in pair.items():
                     if isinstance(v, torch.Tensor):
                         pair[k] = v.pin_memory()
+                    elif isinstance(v, list) and len(v) > 0 and isinstance(v[0], torch.Tensor):
+                        pair[k] = [t.pin_memory() for t in v]
 
         if hasattr(self, 'gen_smoothap_pairs'):
             for pair in self.gen_smoothap_pairs:
                 for k, v in pair.items():
                     if isinstance(v, torch.Tensor):
                         pair[k] = v.pin_memory()
+                    elif isinstance(v, list) and len(v) > 0 and isinstance(v[0], torch.Tensor):
+                        pair[k] = [t.pin_memory() for t in v]
 
         return self
 
@@ -792,12 +795,16 @@ class SimpleCustomBatch:
                 for k, v in pair.items():
                     if isinstance(v, torch.Tensor):
                         pair[k] = v.to(device)
+                    elif isinstance(v, list) and len(v) > 0 and isinstance(v[0], torch.Tensor):
+                        pair[k] = [t.to(device) for t in v]
 
         if hasattr(self, 'gen_smoothap_pairs'):
             for pair in self.gen_smoothap_pairs:
                 for k, v in pair.items():
                     if isinstance(v, torch.Tensor):
                         pair[k] = v.to(device)
+                    elif isinstance(v, list) and len(v) > 0 and isinstance(v[0], torch.Tensor):
+                        pair[k] = [t.to(device) for t in v]
 
         return self
 
