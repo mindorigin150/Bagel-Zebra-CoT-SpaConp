@@ -1,0 +1,49 @@
+__base__: "../base.yaml"
+
+meta:
+  description: >-
+    v8b: 实验 B，条件多视图生成任务（objaverse_cond_gen）。
+    输入 M=4 张条件图 + text 方式注入 pose，生成 N=4 张目标视角图，带 MSE loss。
+  tags: ["co3d", "v8b", "objaverse", "cond_gen", "pose_text", "gen_smoothap"]
+
+data:
+  dataset_config_file: "./data/configs/co3d_v8b.yaml"
+
+training:
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v8b"
+  wandb_name: "bagel_v8b"
+  freeze_vit: true
+  lora_r: 16
+  lora_num_layers: 8
+  num_shard: 7
+
+loss:
+  smoothap:
+    enabled: true
+    weight: 0.5
+    temperature: 0.1
+    temp_schedule: "cosine"
+    temp_start: 0.1
+    temp_end: 0.01
+    temp_steps: 250
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 500
+
+  gen_smoothap:
+    enabled: true
+    weight: 0.5
+    temperature: 0.1
+    temp_schedule: "cosine"
+    temp_start: 0.1
+    temp_end: 0.01
+    temp_steps: 500
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 500
+
+distributed:
+  num_gpus: 7
