@@ -637,11 +637,19 @@ def main():
         ce_loss_weights = data.pop('ce_loss_weights', None)
         smoothap_pairs = data.pop('smoothap_pairs', None)
         gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
+        packed_pose_indexes = data.pop('packed_pose_indexes', None)
+        packed_pose_tensors = data.pop('packed_pose_tensors', None)
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
             if training_args.visual_gen:
                 with torch.no_grad():
                     data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
-            loss_dict = fsdp_model(**data, smoothap_pairs=smoothap_pairs, gen_smoothap_pairs=gen_smoothap_pairs)
+            loss_dict = fsdp_model(
+                **data,
+                smoothap_pairs=smoothap_pairs,
+                gen_smoothap_pairs=gen_smoothap_pairs,
+                packed_pose_indexes=packed_pose_indexes,
+                packed_pose_tensors=packed_pose_tensors,
+            )
 
         # --- Loss computation via modular loss system ---
         loss_context = {"device": device, "world_size": dist.get_world_size()}

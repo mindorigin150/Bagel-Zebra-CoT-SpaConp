@@ -11,6 +11,7 @@ from .interleave_datasets.co3d_cot_dataset import CO3DTextCoTJSONLIterableDatase
 from .interleave_datasets.mindcube_cot_dataset import MindCubeTextCoTJSONLIterableDataset
 from .interleave_datasets.objaverse_corr_dataset import ObjaverseCorrIterableDataset
 from .interleave_datasets.objaverse_gen_corr_dataset import ObjaverseGenCorrIterableDataset
+from .interleave_datasets.objaverse_cond_gen_dataset import ObjaverseCondGenIterableDataset
 
 
 DATASET_REGISTRY = {
@@ -27,6 +28,7 @@ DATASET_REGISTRY = {
     'mindcube_text_cot_jsonl': MindCubeTextCoTJSONLIterableDataset,
     'objaverse_corr': ObjaverseCorrIterableDataset,
     'objaverse_gen_corr': ObjaverseGenCorrIterableDataset,
+    'objaverse_cond_gen': ObjaverseCondGenIterableDataset,
 }
 
 
@@ -71,6 +73,11 @@ DATASET_INFO = {
         },
     },
     'objaverse_gen_corr': {
+        'objaverse_10k': {
+            'data_dir': '/data1/Bagel-Zebra-CoT-SpaConp/reference/3DCorrEnhance/data/objaverse_renderings',
+        },
+    },
+    'objaverse_cond_gen': {
         'objaverse_10k': {
             'data_dir': '/data1/Bagel-Zebra-CoT-SpaConp/reference/3DCorrEnhance/data/objaverse_renderings',
         },

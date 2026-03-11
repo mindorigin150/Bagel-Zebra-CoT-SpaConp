@@ -38,6 +38,8 @@ class BagelConfig(PretrainedConfig):
         interpolate_pos=False,
         timestep_shift=1.0,
         gen_smoothap_dim=256,
+        pose_encoding='token',
+        pose_dim=12,
         **kwargs
     ):
         super().__init__(**kwargs)
@@ -53,6 +55,8 @@ class BagelConfig(PretrainedConfig):
         self.interpolate_pos = interpolate_pos
         self.timestep_shift = timestep_shift
         self.gen_smoothap_dim = gen_smoothap_dim
+        self.pose_encoding = pose_encoding
+        self.pose_dim = pose_dim
 
 
 class Bagel(PreTrainedModel):
@@ -103,6 +107,12 @@ class Bagel(PreTrainedModel):
         else:
             self.get_flattened_position_ids = get_flattened_position_ids_extrapolate
 
+        # Pose token projection (used when pose_encoding == 'token')
+        if getattr(config, 'pose_encoding', 'token') == 'token':
+            self.pose_proj = nn.Linear(
+                getattr(config, 'pose_dim', 12), self.hidden_size
+            )
+
         self.config = config
         self._init_weights()
 
@@ -139,6 +149,9 @@ class Bagel(PreTrainedModel):
         smoothap_pairs: Optional[List[dict]] = None,
         # for generation-side SmoothAP
         gen_smoothap_pairs: Optional[List[dict]] = None,
+        # for pose token embedding (pose_encoding='token')
+        packed_pose_indexes: Optional[torch.LongTensor] = None,
+        packed_pose_tensors: Optional[List[torch.Tensor]] = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -222,6 +235,14 @@ class Bagel(PreTrainedModel):
             latent_token_pos_emb = self.latent_pos_embed(packed_latent_position_ids)
             packed_latent = self.vae2llm(packed_latent) + packed_timestep_embeds + latent_token_pos_emb
             packed_sequence[packed_vae_token_indexes] = packed_latent
+
+        # Write pose embeddings into packed_sequence (pose_encoding='token')
+        if (packed_pose_indexes is not None
+                and len(packed_pose_indexes) > 0
+                and hasattr(self, 'pose_proj')):
+            pose_inputs = torch.stack(packed_pose_tensors, dim=0).to(packed_sequence.dtype)
+            pose_embeds = self.pose_proj(pose_inputs)   # (P, hidden_size)
+            packed_sequence[packed_pose_indexes] = pose_embeds
 
         extra_inputs = {}
         if self.use_moe:

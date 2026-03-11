@@ -1,0 +1,104 @@
+think_trace:
+  dataset_names:
+  - co3d_interleaved_cot_dataset_v5.1
+  jsonl_path_list:
+    - "/data2/interleaved-umm/data/questions/v5.1/task1_cot_2step_v5.1/train/train_1.jsonl"
+    - "/data2/interleaved-umm/data/questions/v5.1/task1_cot_3step_v5.1/train/train_1_temp.jsonl"
+    - "/data2/interleaved-umm/data/questions/v5.1/task3_cot_5step_v5.1/train/train_1.jsonl"
+    - "/data2/interleaved-umm/data/questions/v5.1/task4_cot_2step_v5.1/train/train_1.jsonl"
+    - "/data2/interleaved-umm/data/questions/v5.1/task4_cot_3step_v5.1/train/train_1.jsonl"
+    - "/data2/interleaved-umm/data/questions/v5.1/task4_cot_4step_v5.1/train/train_1.jsonl"
+  image_prefix_dir: "/data2/interleaved-umm"
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+co3d_qa_jsonl:
+  dataset_names:
+  - co3d_qa_dataset_v5.1
+  jsonl_path_list:
+    - "/data2/interleaved-umm/data/questions/v5.1/task1_qa_v5.1/train/train_1.jsonl"
+    - "/data2/interleaved-umm/data/questions/v5.1/task3_qa_v5.1/train/train_1.jsonl"
+    - "/data2/interleaved-umm/data/questions/v5.1/task4_qa_v5.1/train/train_1.jsonl"
+  image_prefix_dir: "/data2/interleaved-umm"
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: true
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+mindcube_text_cot_jsonl:
+  dataset_names:
+  - mindcube_text_cot_v6
+  jsonl_path_list:
+    - "/root/ybq/Spatial-Consistency-Bench/MindCube/data/prompts/general/MindCube_train_ff_rsn.jsonl"
+  image_prefix_dir: "/root/ybq/Spatial-Consistency-Bench/MindCube/data"
+  num_used_data: None
+  weight: 1.0
+  is_mandatory: true
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+# objaverse_corr:
+#   dataset_names:
+#   - objaverse_10k
+#   num_used_data: 10000
+#   num_keypoints: 3000
+#   num_views: 4
+#   poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"
+#   obj_list_path: "reference/3DCorrEnhance/data/10k.txt"
+#   weight: 0.5
+#   is_mandatory: true
+#   vit_image_transform_args:
+#     image_stride: 14
+#     max_image_size: 512
+#     min_image_size: 512
+
+# objaverse_gen_corr:
+#   dataset_names:
+#   - objaverse_10k
+#   num_used_data: 10000
+#   num_keypoints: 3000
+#   num_views: 4
+#   poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"
+#   obj_list_path: "reference/3DCorrEnhance/data/10k.txt"
+#   weight: 0.5
+#   is_mandatory: true
+#   image_transform_args:
+#     image_stride: 16
+#     max_image_size: 512
+#     min_image_size: 512
+
+objaverse_cond_gen:
+  dataset_names:
+  - objaverse_10k
+  num_used_data: 10000
+  num_cond_views: 4       # M：条件图数量（vit_image）
+  num_gen_views: 4        # N：生成图数量（vae_image，有 MSE loss）
+  num_keypoints: 3000
+  pose_encoding: "text"  # "token" 或 "text"
+  pose_dim: 12
+  poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"
+  obj_list_path: "reference/3DCorrEnhance/data/10k.txt"
+  weight: 0.5
+  is_mandatory: true
+  image_transform_args:       # 生成图（vae）
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:   # 条件图（vit）
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
