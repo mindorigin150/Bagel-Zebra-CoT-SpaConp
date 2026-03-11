@@ -38,7 +38,7 @@ class BagelConfig(PretrainedConfig):
         interpolate_pos=False,
         timestep_shift=1.0,
         gen_smoothap_dim=256,
-        pose_encoding='token',
+        pose_encoding='text',
         pose_dim=12,
         **kwargs
     ):
@@ -108,7 +108,7 @@ class Bagel(PreTrainedModel):
             self.get_flattened_position_ids = get_flattened_position_ids_extrapolate
 
         # Pose token projection (used when pose_encoding == 'token')
-        if getattr(config, 'pose_encoding', 'token') == 'token':
+        if getattr(config, 'pose_encoding', 'text') == 'token':
             self.pose_proj = nn.Linear(
                 getattr(config, 'pose_dim', 12), self.hidden_size
             )

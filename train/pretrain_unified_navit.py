@@ -25,7 +25,7 @@ from transformers.optimization import (
 )
 
 from data.dataset_base import DataConfig, PackedDataset, collate_wrapper
-from data.data_utils import add_special_tokens
+from data.data_utils import add_special_tokens, add_pose_token
 from modeling.autoencoder import load_ae
 from modeling.bagel import (
     BagelConfig, Bagel, Qwen2Config, Qwen2ForCausalLM, SiglipVisionConfig, SiglipVisionModel
@@ -524,6 +524,19 @@ def main():
     model, ema_model = FSDPCheckpoint.try_load_ckpt(
         resume_from, logger, model, ema_model, resume_from_ema=finetune_from_ema
     )
+
+    # After checkpoint is loaded, conditionally add <|pose|> token for pose_encoding='token'.
+    # This must happen AFTER load_state_dict so the embedding shape matches the checkpoint.
+    if getattr(config, 'pose_encoding', 'text') == 'token':
+        tokenizer, pose_token_id, pose_num_added = add_pose_token(tokenizer)
+        new_token_ids['pose_token_id'] = pose_token_id
+        if pose_num_added > 0:
+            model.language_model.resize_token_embeddings(len(tokenizer))
+            model.config.llm_config.vocab_size = len(tokenizer)
+            model.language_model.config.vocab_size = len(tokenizer)
+            if ema_model is not None:
+                ema_model.language_model.resize_token_embeddings(len(tokenizer))
+            logger.info(f"Added <|pose|> token (id={pose_token_id}), vocab size -> {len(tokenizer)}")
     ema_model = fsdp_ema_setup(ema_model, fsdp_config) if training_args.enable_ema and ema_model is not None else None
     fsdp_model = fsdp_wrapper(model, fsdp_config)
     apply_activation_checkpointing(
