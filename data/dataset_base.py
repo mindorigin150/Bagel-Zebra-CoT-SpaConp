@@ -46,14 +46,14 @@ class DataConfig:
 
 class PackedDataset(torch.utils.data.IterableDataset):
     def __init__(
-        self, 
-        data_config, 
-        tokenizer, 
+        self,
+        data_config,
+        tokenizer,
         special_tokens,
-        local_rank, 
-        world_size, 
+        local_rank,
+        world_size,
         num_workers,
-        expected_num_tokens=32768, 
+        expected_num_tokens=32768,
         max_num_tokens_per_sample=16384,
         max_num_tokens=36864,
         prefer_buffer_before=16384,
@@ -61,6 +61,8 @@ class PackedDataset(torch.utils.data.IterableDataset):
         interpolate_pos=False,
         use_flex=False,
         data_status=None,
+        split="train",
+        val_split_ratio=0.0,
     ):
         super().__init__()
         self.expected_num_tokens = expected_num_tokens
@@ -73,6 +75,8 @@ class PackedDataset(torch.utils.data.IterableDataset):
         self.world_size = world_size
         self.num_workers = num_workers
         self.use_flex = use_flex
+        self.split = split
+        self.val_split_ratio = val_split_ratio
         for k, v in special_tokens.items():
             setattr(self, k, v)
 
@@ -162,6 +166,8 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 data_status=data_status_per_group,
                 **dataset_args
             )
+            dataset.split = self.split
+            dataset.val_split_ratio = self.val_split_ratio
             datasets.append(dataset)
 
         return datasets, is_mandatory, grouped_weights

@@ -151,6 +151,10 @@ class DataArguments:
         default=42,
         metadata={"help": "Seed used when shuffling / sampling data shards to ensure reproducibility."}
     )
+    val_split_ratio: float = field(
+        default=0.0,
+        metadata={"help": "Fraction of data reserved for validation (0 = disabled). E.g. 0.05 = 5%."}
+    )
 
 
 @dataclass
@@ -241,6 +245,18 @@ class TrainingArguments:
     stop_at_step: int = field(
         default=None,
         metadata={"help": "Stop training at this step (for early stopping without changing LR schedule). If None, trains until total_steps."}
+    )
+    eval_every: int = field(
+        default=0,
+        metadata={"help": "Run validation every N steps (0 = disabled)."}
+    )
+    eval_steps: int = field(
+        default=10,
+        metadata={"help": "Number of packed batches per validation round."}
+    )
+    save_best_eval: bool = field(
+        default=True,
+        metadata={"help": "Save checkpoint to checkpoint_dir/best/ when val loss reaches a new low."}
     )
 
     # --- optimization & scheduler ---
@@ -370,6 +386,86 @@ class TrainingArguments:
         default=4,
         metadata={"help": "Number of last ViT layers to apply LoRA."}
     )
+
+
+@torch.no_grad()
+def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
+             training_args, active_losses, device):
+    """Run validation and return average metrics + total loss."""
+    fsdp_model.eval()
+    total_metrics = {}
+    total_loss_sum = 0.0
+    n = 0
+
+    for _ in range(eval_steps):
+        try:
+            data = next(val_iter)
+        except StopIteration:
+            val_iter = iter(val_loader)
+            data = next(val_iter)
+
+        data = data.cuda(device).to_dict()
+        ce_loss_weights = data.pop('ce_loss_weights', None)
+        smoothap_pairs = data.pop('smoothap_pairs', None)
+        gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
+        packed_pose_indexes = data.pop('packed_pose_indexes', None)
+        packed_pose_tensors = data.pop('packed_pose_tensors', None)
+        data.pop('batch_data_indexes', None)
+
+        with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
+            if training_args.visual_gen:
+                data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
+            loss_dict = fsdp_model(
+                **data,
+                smoothap_pairs=smoothap_pairs,
+                gen_smoothap_pairs=gen_smoothap_pairs,
+                packed_pose_indexes=packed_pose_indexes,
+                packed_pose_tensors=packed_pose_tensors,
+            )
+
+        # Build loss context
+        loss_context = {"device": device, "world_size": dist.get_world_size()}
+        loss_context["curr_step"] = 0
+        loss_context["total_steps"] = training_args.total_steps
+
+        if loss_dict["ce"] is not None:
+            total_ce_tokens = torch.tensor(len(data['ce_loss_indexes']), device=device)
+            dist.all_reduce(total_ce_tokens, op=dist.ReduceOp.SUM)
+            loss_context["total_ce_tokens"] = total_ce_tokens
+            loss_context["ce_loss_weights"] = ce_loss_weights
+        else:
+            loss_context["total_ce_tokens"] = torch.tensor(0, device=device)
+
+        if training_args.visual_gen and loss_dict.get("mse") is not None:
+            total_mse_tokens = torch.tensor(len(data['mse_loss_indexes']), device=device)
+            dist.all_reduce(total_mse_tokens, op=dist.ReduceOp.SUM)
+            loss_context["total_mse_tokens"] = total_mse_tokens
+        else:
+            if "mse" not in loss_dict or loss_dict["mse"] is None:
+                loss_dict["mse"] = None
+            loss_context["total_mse_tokens"] = torch.tensor(0, device=device)
+
+        loss, loss_log = compute_total_loss(active_losses, loss_dict, loss_context)
+
+        total_loss_sum += loss.item()
+        for key, value in loss_log.items():
+            total_metrics[key] = total_metrics.get(key, 0.0) + value.item()
+        n += 1
+
+    # Average and all_reduce across ranks
+    val_log = {}
+    for key, total in total_metrics.items():
+        avg = torch.tensor(total / max(n, 1), device=device)
+        dist.all_reduce(avg, op=dist.ReduceOp.SUM)
+        val_log[f"val_{key}"] = avg.item() / dist.get_world_size()
+
+    val_total_loss = torch.tensor(total_loss_sum / max(n, 1), device=device)
+    dist.all_reduce(val_total_loss, op=dist.ReduceOp.SUM)
+    val_total_loss = val_total_loss.item() / dist.get_world_size()
+    val_log["val_total_loss"] = val_total_loss
+
+    fsdp_model.train()
+    return val_log, val_total_loss, val_iter
 
 
 def main():
@@ -625,6 +721,8 @@ def main():
         interpolate_pos=model_args.interpolate_pos,
         use_flex=training_args.use_flex,
         data_status=data_status,
+        split="train",
+        val_split_ratio=data_args.val_split_ratio,
     )
     train_dataset.set_epoch(data_args.data_seed)
     train_loader = DataLoader(
@@ -637,6 +735,42 @@ def main():
         prefetch_factor=data_args.prefetch_factor,
     )
 
+    # Setup validation DataLoader
+    if data_args.val_split_ratio > 0 and training_args.eval_every > 0:
+        val_num_workers = max(1, data_args.num_workers // 2)
+        val_dataset = PackedDataset(
+            dataset_config,
+            tokenizer=tokenizer,
+            special_tokens=new_token_ids,
+            local_rank=dist.get_rank(),
+            world_size=dist.get_world_size(),
+            num_workers=val_num_workers,
+            expected_num_tokens=training_args.expected_num_tokens,
+            max_num_tokens_per_sample=data_args.max_num_tokens_per_sample,
+            max_num_tokens=data_args.max_num_tokens,
+            max_buffer_size=data_args.max_buffer_size,
+            prefer_buffer_before=data_args.prefer_buffer_before,
+            interpolate_pos=model_args.interpolate_pos,
+            use_flex=training_args.use_flex,
+            data_status=None,  # never resume val
+            split="val",
+            val_split_ratio=data_args.val_split_ratio,
+        )
+        val_dataset.set_epoch(data_args.data_seed)  # same seed → same split
+        val_loader = DataLoader(
+            val_dataset,
+            batch_size=1,
+            num_workers=val_num_workers,
+            pin_memory=True,
+            collate_fn=collate_wrapper(),
+            drop_last=True,
+            prefetch_factor=2,
+        )
+        val_iter = iter(val_loader)
+    else:
+        val_loader = None
+        val_iter = None
+
     # Prepare models for training:
     if training_args.visual_gen:
         vae_model.to(device).eval()
@@ -645,6 +779,7 @@ def main():
         ema_model.eval()
 
     # train loop
+    best_val_loss = float("inf")
     start_time = time()
     stop_at_step = training_args.stop_at_step if training_args.stop_at_step is not None else training_args.total_steps
     logger.info(f"Training for {training_args.total_steps} steps (will stop at {stop_at_step}), starting at {train_step}...")
@@ -783,6 +918,40 @@ def main():
             if item['dataset_name'] not in data_status.keys():
                 data_status[item['dataset_name']] = {}
             data_status[item['dataset_name']][item['worker_id']] = item['data_indexes']
+
+        # Validation
+        if val_iter is not None and curr_step > 0 and curr_step % training_args.eval_every == 0:
+            val_log, val_total_loss, val_iter = evaluate(
+                fsdp_model, val_iter, val_loader, training_args.eval_steps,
+                vae_model if training_args.visual_gen else None,
+                training_args, active_losses, device,
+            )
+            if dist.get_rank() == 0:
+                logger.info(f"(step={curr_step:07d}) Val: {val_log}")
+                wandb.log(val_log, step=curr_step)
+
+            # Save best checkpoint
+            if training_args.save_best_eval and val_total_loss < best_val_loss:
+                best_val_loss = val_total_loss
+                if dist.get_rank() == 0:
+                    logger.info(f"New best val loss: {val_total_loss:.4f}, saving best checkpoint...")
+                if dist.get_rank() == 0:
+                    gather_list_best = [None] * dist.get_world_size()
+                else:
+                    gather_list_best = None
+                dist.gather_object(data_status, gather_list_best, dst=0)
+                FSDPCheckpoint.fsdp_save_ckpt(
+                    ckpt_dir=os.path.join(training_args.checkpoint_dir, "best"),
+                    train_steps=curr_step,
+                    model=fsdp_model,
+                    ema_model=None,
+                    optimizer=optimizer,
+                    scheduler=scheduler,
+                    logger=logger,
+                    fsdp_config=fsdp_config,
+                    data_status=gather_list_best,
+                )
+                dist.barrier()
 
         if curr_step > 0 and curr_step % training_args.save_every == 0:
             if dist.get_rank() == 0:

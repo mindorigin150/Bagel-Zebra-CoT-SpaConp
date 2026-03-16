@@ -5,7 +5,11 @@ meta:
     v8.1-wd001: 在 v8.1 基础上探索 weight_decay=0.01 对过拟合的缓解效果
   tags: ["co3d", "v8.1", "objaverse", "gen_smoothap", "weight_decay"]
 
+data:
+  val_split_ratio: 0.05
+
 training:
   weight_decay: 0.01
   checkpoint_dir: "results/checkpoints_v8.1-wd001"
   wandb_name: "bagel_v8.1-wd001"
+  eval_every: 200

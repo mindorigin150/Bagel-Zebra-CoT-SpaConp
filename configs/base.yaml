@@ -19,6 +19,7 @@ data:
   max_num_tokens: 81920
   max_num_tokens_per_sample: 76000
   prefer_buffer_before: 30000
+  val_split_ratio: 0.0
 
 training:
   lr: 1e-5
@@ -40,6 +41,8 @@ training:
   wandb_offline: true
   num_shard: 8
   sharding_strategy: "HYBRID_SHARD"
+  eval_every: 0
+  eval_steps: 10
 
 loss:
   cross_entropy:

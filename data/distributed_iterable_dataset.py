@@ -13,6 +13,9 @@ class DistributedIterableDataset(torch.utils.data.IterableDataset):
         self.num_workers = num_workers
         self.rng = random.Random()
         self.data_paths = None
+        # Split attributes — set by PackedDataset after creation
+        self.split = "train"
+        self.val_split_ratio = 0.0
 
     def get_data_paths(self, *args, **kwargs):
         raise NotImplementedError
@@ -32,6 +35,14 @@ class DistributedIterableDataset(torch.utils.data.IterableDataset):
 
         self.rng.seed(seed)
         self.rng.shuffle(data_paths)
+
+        # Split train/val before rank sharding
+        if self.val_split_ratio > 0:
+            n_val = max(1, int(len(data_paths) * self.val_split_ratio))
+            if self.split == "val":
+                data_paths = data_paths[:n_val]
+            else:  # "train"
+                data_paths = data_paths[n_val:]
 
         num_files_per_rank = len(data_paths) // self.world_size
         local_start = self.local_rank * num_files_per_rank
