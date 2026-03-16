@@ -738,8 +738,22 @@ def main():
     # Setup validation DataLoader
     if data_args.val_split_ratio > 0 and training_args.eval_every > 0:
         val_num_workers = max(1, data_args.num_workers // 2)
+        # Rebuild dataset_config because build_datasets() mutates grouped_datasets via pop()
+        with open(data_args.dataset_config_file, "r") as stream:
+            val_dataset_meta = yaml.safe_load(stream)
+        val_dataset_config = DataConfig(grouped_datasets=val_dataset_meta)
+        if training_args.visual_und:
+            val_dataset_config.vit_patch_size = model_args.vit_patch_size
+            val_dataset_config.max_num_patch_per_side = model_args.vit_max_num_patch_per_side
+        if training_args.visual_gen:
+            val_dataset_config.vae_image_downsample = vae_image_downsample
+            val_dataset_config.max_latent_size = model_args.max_latent_size
+            val_dataset_config.text_cond_dropout_prob = model_args.text_cond_dropout_prob
+            val_dataset_config.vae_cond_dropout_prob = model_args.vae_cond_dropout_prob
+            val_dataset_config.vit_cond_dropout_prob = model_args.vit_cond_dropout_prob
+        val_dataset_config.cot_loss_weight = dataset_config.cot_loss_weight
         val_dataset = PackedDataset(
-            dataset_config,
+            val_dataset_config,
             tokenizer=tokenizer,
             special_tokens=new_token_ids,
             local_rank=dist.get_rank(),
