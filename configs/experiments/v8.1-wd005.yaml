@@ -1,0 +1,11 @@
+__base__: "v8.1.yaml"
+
+meta:
+  description: >-
+    v8.1-wd005: 在 v8.1 基础上探索 weight_decay=0.05 对过拟合的缓解效果
+  tags: ["co3d", "v8.1", "objaverse", "gen_smoothap", "weight_decay"]
+
+training:
+  weight_decay: 0.05
+  checkpoint_dir: "results/checkpoints_v8.1-wd005"
+  wandb_name: "bagel_v8.1-wd005"

@@ -32,6 +32,7 @@ training:
   auto_resume: false
   resume_model_only: true
   finetune_from_ema: false
+  weight_decay: 0.0
   cpu_offload: false
   results_dir: "results/"
   checkpoint_dir: "results/checkpoints/"

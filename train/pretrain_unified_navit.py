@@ -272,6 +272,10 @@ class TrainingArguments:
         default=1e-8,
         metadata={"help": "AdamW ε for numerical stability."}
     )
+    weight_decay: float = field(
+        default=0.0,
+        metadata={"help": "AdamW weight decay coefficient."}
+    )
     ema: float = field(
         default=0.9999,
         metadata={"help": "Decay rate for the exponential moving average of model weights."}
@@ -558,7 +562,7 @@ def main():
         lr=training_args.lr, 
         betas=(training_args.beta1, training_args.beta2), 
         eps=training_args.eps, 
-        weight_decay=0
+        weight_decay=training_args.weight_decay
     )
     if training_args.lr_scheduler == 'cosine':
         scheduler = get_cosine_with_min_lr_schedule_with_warmup(
