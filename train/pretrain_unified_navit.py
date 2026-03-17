@@ -116,6 +116,15 @@ class ModelArguments:
         metadata={"help": "Probability of dropping ViT visual features during training."}
     )
 
+    pose_encoding: str = field(
+        default="text",
+        metadata={"help": "'text' or 'token'. Token mode creates a learned pose_proj embedding."}
+    )
+    pose_dim: int = field(
+        default=12,
+        metadata={"help": "Dimension of pose vector (12 = flattened 3x4 extrinsic matrix)."}
+    )
+
 
 @dataclass
 class DataArguments:
@@ -575,6 +584,8 @@ def main():
         connector_act=model_args.connector_act,
         interpolate_pos=model_args.interpolate_pos,
         timestep_shift=training_args.timestep_shift,
+        pose_encoding=model_args.pose_encoding,
+        pose_dim=model_args.pose_dim,
     )
     model = Bagel(
         language_model, 
@@ -712,6 +723,9 @@ def main():
         dataset_config.cot_loss_weight = _ce_cfg.get("cot_loss_weight", 1.0)
     else:
         dataset_config.cot_loss_weight = 1.0
+    # Pass pose config from model level (single source of truth)
+    dataset_config.pose_encoding = model_args.pose_encoding
+    dataset_config.pose_dim = model_args.pose_dim
     train_dataset = PackedDataset(
         dataset_config,
         tokenizer=tokenizer,
@@ -758,6 +772,8 @@ def main():
             val_dataset_config.vae_cond_dropout_prob = model_args.vae_cond_dropout_prob
             val_dataset_config.vit_cond_dropout_prob = model_args.vit_cond_dropout_prob
         val_dataset_config.cot_loss_weight = dataset_config.cot_loss_weight
+        val_dataset_config.pose_encoding = model_args.pose_encoding
+        val_dataset_config.pose_dim = model_args.pose_dim
         val_dataset = PackedDataset(
             val_dataset_config,
             tokenizer=tokenizer,
@@ -953,8 +969,17 @@ def main():
             # Save best checkpoint
             if training_args.save_best_eval and val_total_loss < best_val_loss:
                 best_val_loss = val_total_loss
+                best_ckpt_dir = os.path.join(training_args.checkpoint_dir, "best")
+                # Delete previous best checkpoint before saving new one
                 if dist.get_rank() == 0:
                     logger.info(f"New best val loss: {val_total_loss:.4f}, saving best checkpoint...")
+                    if os.path.exists(best_ckpt_dir):
+                        try:
+                            shutil.rmtree(best_ckpt_dir)
+                            logger.info(f"Deleted previous best checkpoint: {best_ckpt_dir}")
+                        except Exception as e:
+                            logger.warning(f"Failed to delete previous best checkpoint: {e}")
+                dist.barrier()
                 if dist.get_rank() == 0:
                     gather_list_best = [None] * dist.get_world_size()
                 else:
