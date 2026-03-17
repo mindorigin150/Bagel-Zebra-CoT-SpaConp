@@ -41,10 +41,10 @@ def _pose_to_text(R_rel, t_rel):
         A string describing the relative pose.
     """
     from scipy.spatial.transform import Rotation
-    yaw, pitch, roll = Rotation.from_matrix(R_rel).as_euler('zyx', degrees=True)
+    ax, ay, az = Rotation.from_matrix(R_rel).as_rotvec(degrees=True)
     return (
         f"Generate a novel view. Relative rotation from reference: "
-        f"yaw={yaw:.1f}\u00b0, pitch={pitch:.1f}\u00b0, roll={roll:.1f}\u00b0. "
+        f"axis_x={ax:.1f}\u00b0, axis_y={ay:.1f}\u00b0, axis_z={az:.1f}\u00b0. "
         f"Translation: x={t_rel[0]:.2f}, y={t_rel[1]:.2f}, z={t_rel[2]:.2f}."
     )
 
@@ -98,6 +98,8 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         self.num_keypoints = num_keypoints
         self.pose_encoding = pose_encoding
         self.pose_dim = pose_dim
+        print(f"[ObjaverseCondGen] pose_encoding={self.pose_encoding!r}, "
+              f"num_cond_views={num_cond_views}, num_gen_views={num_gen_views}")
 
         # Camera intrinsics (Objaverse convention)
         self.intrinsic = np.array([
@@ -231,11 +233,16 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
             scaled_kp2d_cond.append(torch.from_numpy(scaled).float())
             kp3d_cond.append(torch.from_numpy(kp3d).float())
 
-        # 3b) N pose descriptions (one per generation view, before its vae_image)
+        # 3b+3c) N × [pose → vae_image] interleaved
+        #         Each generation view: pose description immediately followed by its vae_image
         R_cond0 = self.poses[pose_indices[0]][:3, :3]
         t_cond0 = self.poses[pose_indices[0]][:3, 3]
+        latent_dims_gen = []
+        scaled_kp2d_gen = []
+        kp3d_gen = []
 
         for j in range(N):
+            # -- pose description --
             pose_j = self.poses[pose_indices[M + j]]
             if self.pose_encoding == 'text':
                 R_rel = pose_j[:3, :3] @ R_cond0.T
@@ -252,12 +259,7 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
                 pose_flat = pose_j[:3, :].flatten().astype(np.float32)  # (12,)
                 data['pose_tensor_list'].append(torch.from_numpy(pose_flat))
 
-        # 3c) N generation target views (vae_image, loss=1 → MSE)
-        latent_dims_gen = []
-        scaled_kp2d_gen = []
-        kp3d_gen = []
-
-        for j in range(N):
+            # -- immediately followed by corresponding vae_image --
             pil_img, kp2d, kp3d = views[M + j]
             data['sequence_plan'].append({
                 'type': 'vae_image',
@@ -341,6 +343,6 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
                     continue
 
             row_start_id = 0
-            print(
-                f"{self.dataset_name} repeat in rank-{self.local_rank} worker-{worker_id}"
-            )
+            # print(
+            #     f"{self.dataset_name} repeat in rank-{self.local_rank} worker-{worker_id}"
+            # )
