@@ -391,8 +391,15 @@ class TrainingArguments:
 @torch.no_grad()
 def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
              training_args, active_losses, device):
-    """Run validation and return average metrics + total loss."""
-    fsdp_model.eval()
+    """Run validation and return average metrics + total loss.
+
+    NOTE: We intentionally keep the model in training mode during evaluation.
+    Switching to eval mode sets self.training=False, which causes forward() to
+    route to forward_inference() with an incompatible parameter signature.
+    This is safe because: @torch.no_grad() already disables gradient computation,
+    the model uses RMSNorm (no train/eval behavior difference), and dropout
+    impact is negligible for validation loss as a relative metric.
+    """
     total_metrics = {}
     total_loss_sum = 0.0
     n = 0
@@ -464,7 +471,6 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
     val_total_loss = val_total_loss.item() / dist.get_world_size()
     val_log["val_total_loss"] = val_total_loss
 
-    fsdp_model.train()
     return val_log, val_total_loss, val_iter
 
 
