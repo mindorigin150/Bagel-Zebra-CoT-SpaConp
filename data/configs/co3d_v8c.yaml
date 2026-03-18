@@ -88,8 +88,6 @@ objaverse_cond_gen:
   num_cond_views: 4       # M：条件图数量（vit_image）
   num_gen_views: 4        # N：生成图数量（vae_image，有 MSE loss）
   num_keypoints: 3000
-  pose_encoding: "token"  # "token" 或 "text"
-  pose_dim: 12
   poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"
   obj_list_path: "reference/3DCorrEnhance/data/10k.txt"
   weight: 0.5

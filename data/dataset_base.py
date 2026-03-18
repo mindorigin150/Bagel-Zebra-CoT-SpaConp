@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import inspect
 import random
 import json
 
@@ -22,8 +23,8 @@ from .video_utils import FrameSampler
 
 class DataConfig:
     def __init__(
-        self, 
-        grouped_datasets, 
+        self,
+        grouped_datasets,
         text_cond_dropout_prob=0.1,
         vit_cond_dropout_prob=0.4,
         vae_cond_dropout_prob=0.1,
@@ -32,6 +33,8 @@ class DataConfig:
         vit_patch_size=14,
         max_num_patch_per_side=70,
         cot_loss_weight=1.0,
+        pose_encoding='text',
+        pose_dim=12,
     ):
         self.grouped_datasets = grouped_datasets
         self.text_cond_dropout_prob = text_cond_dropout_prob
@@ -42,6 +45,8 @@ class DataConfig:
         self.vae_image_downsample = vae_image_downsample
         self.max_latent_size = max_latent_size
         self.cot_loss_weight = cot_loss_weight
+        self.pose_encoding = pose_encoding
+        self.pose_dim = pose_dim
 
 
 class PackedDataset(torch.utils.data.IterableDataset):
@@ -80,6 +85,7 @@ class PackedDataset(torch.utils.data.IterableDataset):
         for k, v in special_tokens.items():
             setattr(self, k, v)
 
+        self.data_config = data_config
         grouped_datasets, is_mandatory, grouped_weights = self.build_datasets(
             data_config.grouped_datasets, data_status
         )
@@ -87,7 +93,6 @@ class PackedDataset(torch.utils.data.IterableDataset):
         self.dataset_iters = [iter(dataset) for dataset in grouped_datasets]
         self.is_mandatory = is_mandatory
         self.grouped_weights = grouped_weights
-        self.data_config = data_config
         self.interpolate_pos = interpolate_pos
         if self.interpolate_pos:
             self.get_flattened_position_ids = get_flattened_position_ids_interpolate
@@ -152,12 +157,20 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 if 'image_prefix_dir' in meta_info.keys():
                     dataset_args['image_prefix_dir'] = meta_info['image_prefix_dir']
 
+            # Inject model-level pose config for datasets that accept it
+            # (single source of truth from experiment YAML model section)
+            dataset_cls = DATASET_REGISTRY[grouped_dataset_name]
+            _init_params = inspect.signature(dataset_cls.__init__).parameters
+            if 'pose_encoding' in _init_params:
+                dataset_args['pose_encoding'] = self.data_config.pose_encoding
+                dataset_args['pose_dim'] = self.data_config.pose_dim
+
             resume_data_status = dataset_args.pop('resume_data_status', True)
             if data_status is not None and grouped_dataset_name in data_status.keys() and resume_data_status:
                 data_status_per_group = data_status[grouped_dataset_name]
             else:
                 data_status_per_group = None
-            dataset = DATASET_REGISTRY[grouped_dataset_name](
+            dataset = dataset_cls(
                 dataset_name=grouped_dataset_name,
                 tokenizer=self.tokenizer,
                 local_rank=self.local_rank,
@@ -650,8 +663,12 @@ class PackedDataset(torch.utils.data.IterableDataset):
 
             elif item['type'] == 'pose_token':
                 # pose_tensor is (12,) raw pose data; occupies one causal token slot.
+                # Use pose_token_id if available, otherwise use 0 as placeholder.
+                # The embedding at this position will be overwritten by pose_proj
+                # in forward(), so the actual token id doesn't matter.
+                placeholder_id = self.pose_token_id if self.pose_token_id is not None else 0
                 pose_tensor = sample['pose_tensor_list'].pop(0)
-                sequence_status['packed_text_ids'].append(self.pose_token_id)
+                sequence_status['packed_text_ids'].append(placeholder_id)
                 sequence_status['packed_text_indexes'].append(curr)
                 sequence_status['packed_pose_indexes'].append(curr)
                 sequence_status['packed_pose_tensors'].append(pose_tensor)
@@ -678,9 +695,19 @@ class PackedDataset(torch.utils.data.IterableDataset):
         if 'gen_smoothap_data' in sample:
             pair_data = sample['gen_smoothap_data']
             N = pair_data['num_views']
-            # The last N VAE images in the packed sequence belong to this sample.
             num_vae_images = len(sequence_status['vae_latent_shapes'])
-            pair_data['vae_image_indices'] = list(range(num_vae_images - N, num_vae_images))
+            if 'local_vae_indices' in pair_data:
+                # Explicit mapping: convert sample-local vae indices to global
+                n_vae_in_sample = sum(
+                    1 for item in sample['sequence_plan'] if item['type'] == 'vae_image'
+                )
+                base = num_vae_images - n_vae_in_sample
+                pair_data['vae_image_indices'] = [
+                    base + i for i in pair_data.pop('local_vae_indices')
+                ]
+            else:
+                # Legacy: the last N VAE images in the packed sequence belong to this sample.
+                pair_data['vae_image_indices'] = list(range(num_vae_images - N, num_vae_images))
             sequence_status['gen_smoothap_pairs'].append(pair_data)
 
         sequence_status['curr'] = curr

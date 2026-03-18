@@ -7,6 +7,10 @@ meta:
     同时 pose_dim = 12 (考虑到3x3旋转矩阵+3x1平移矩阵)
   tags: ["co3d", "v8c", "objaverse", "cond_gen", "pose_token", "gen_smoothap"]
 
+model:
+  pose_encoding: "token"
+  pose_dim: 12
+
 data:
   dataset_config_file: "./data/configs/co3d_v8c.yaml"
 

@@ -1,0 +1,30 @@
+__base__: "v8b.yaml"
+
+meta:
+  description: >-
+    v8b-wd005: 在 v8b 基础上探索 weight_decay=0.05 对过拟合的缓解效果
+    - 去掉 v8b 的 smoothap loss，只在生成端加 loss
+    - 降低 gen_smoothap loss weight 为 0.1
+    - 给 cot_loss_weight 降低为 0.1
+  tags: ["co3d", "v8b", "objaverse", "gen_smoothap", "weight_decay"]
+
+data:
+  val_split_ratio: 0.05
+
+training:
+  weight_decay: 0.05
+  checkpoint_dir: "results/checkpoints_v8b-wd005"
+  wandb_name: "bagel_v8b-wd005"
+  eval_every: 100
+
+loss:
+  cross_entropy:
+    enabled: true
+    cot_loss_weight: 0.1
+
+  smoothap:
+    enabled: false
+
+  gen_smoothap:
+    enabled: true
+    weight: 0.1

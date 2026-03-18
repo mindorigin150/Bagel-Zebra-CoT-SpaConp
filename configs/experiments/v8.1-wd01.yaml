@@ -12,4 +12,4 @@ training:
   weight_decay: 0.1
   checkpoint_dir: "results/checkpoints_v8.1-wd01"
   wandb_name: "bagel_v8.1-wd01"
-  eval_every: 200
+  eval_every: 100

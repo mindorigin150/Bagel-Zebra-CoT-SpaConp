@@ -1,0 +1,45 @@
+__base__: "v8b.yaml"
+
+meta:
+  description: >-
+    v8b-noSAP: 纯 SmoothAP 消融实验。在 v8b 基础上仅关闭 SmoothAP（ViT 理解侧 metric learning），
+    其他所有配置完全不变（GenSmoothAP=0.5, cot_loss_weight=1.0, weight_decay=0, 数据 co3d_v8b）。
+
+    【实验目标】
+    隔离 SmoothAP 对 v8b 系列的独立效应。v8b-wd005 同时改了 4 个变量（SmoothAP 关闭 + GenSmoothAP
+    0.5→0.1 + cot_loss_weight 1.0→0.1 + weight_decay 0→0.05），导致无法归因 MindCube -6.0% 的下降。
+    本实验只改 SmoothAP 一个变量，直接测量其贡献。
+
+    【背景分析】
+    - v8 vs v8.1（同数据 co3d_v8，唯一差异 SmoothAP 开/关）：MindCube -2.6%, CrossPoint +3.5%
+    - v8b vs v8b-wd005（4 个变量同时改）：MindCube -6.0%, CrossPoint +3.5%
+    - CrossPoint 的 +3.5% 在两组完全一致，但 MindCube 下降多出 -3.4%
+    - 假说：额外的 -3.4% 可能来自 SmoothAP 与 cond_gen text pose 数据的正向交互效应消失
+
+    【配置改动】
+    仅 smoothap.enabled: true → false，其余继承 v8b.yaml 不变。
+    新增 val_split_ratio=0.05 和 eval_every=100 用于监控训练动态。
+
+    【预期结果与判读】
+    - CrossPoint: 预计 ~21-22%（与 v8→v8.1 的 +3.5% 一致）
+    - 提取率: 预计恢复到 ~100%（v8b 为 97.2%，SmoothAP 导致指令遵循退化）
+    - MindCube 是关键判读指标：
+      * 若 ~43-44%（降 ~2-3%）→ SmoothAP 直接效应温和，v8b-wd005 额外的 -3% 来自其他变量
+        或 SmoothAP×cond_gen 交互效应；后续应优先跑实验 C（增大 cond_gen 补偿）
+      * 若 ~40-41%（降 ~5-6%）→ SmoothAP 在 cond_gen 数据上效应更强（可能因为 cond_gen
+        训练依赖 ViT 特征质量，SmoothAP 帮助 ViT 更好地编码空间信息供条件生成使用）；
+        后续应优先跑实验 B（尝试低权重 SmoothAP 保留部分增益）
+    - MMSI: 预计 ~27%（参考 v8.1 的 27.6%）
+  tags: ["co3d", "v8b", "ablation", "no_smoothap"]
+
+data:
+  val_split_ratio: 0.05
+
+training:
+  checkpoint_dir: "results/checkpoints_v8b-noSAP"
+  wandb_name: "bagel_v8b-noSAP"
+  eval_every: 100
+
+loss:
+  smoothap:
+    enabled: false

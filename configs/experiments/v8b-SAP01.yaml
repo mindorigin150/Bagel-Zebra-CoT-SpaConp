@@ -1,0 +1,50 @@
+__base__: "v8b.yaml"
+
+meta:
+  description: >-
+    v8b-SAP01: SmoothAP 权重软着陆实验。在 v8b 基础上将 SmoothAP weight 从 0.5 降到 0.1，
+    其他所有配置不变。
+
+    【实验目标】
+    测试 SmoothAP 的效应是「相变」（binary 开关）还是「连续」（权重可调）。
+    前序分析发现 SmoothAP ON/OFF 导致模型在两个 regime 间跳跃：
+    - ON regime: MindCube 42-46%, CrossPoint 17-19%, 提取率 97-99%
+    - OFF regime: MindCube 39-40%, CrossPoint 21-22%, 提取率 100%
+    如果 SmoothAP 效应是连续的，weight=0.1 可能找到两者之间的甜点。
+
+    【背景分析】
+    - SmoothAP 通过 LoRA 改变 ViT 特征空间（metric learning），weight=0.5 时特征空间扭曲显著
+    - 降到 0.1 后梯度信号减弱 5 倍，可能减轻特征坍缩和指令遵循退化
+    - 同时可能保留部分 Among/Around 的空间位置判断增益
+    - 参考：GenSmoothAP 从 0.5 降到 0.1 影响接近零（v8.1≈v8b-wd005），
+      但 SmoothAP 和 GenSmoothAP 作用于不同的特征（ViT vs LLM hidden states），
+      不能类推，需要实验验证
+
+    【配置改动】
+    仅 smoothap.weight: 0.5 → 0.1，其余继承 v8b.yaml 不变。
+    新增 val_split_ratio=0.05 和 eval_every=100。
+
+    【预期结果与判读】
+    - 情况 1（相变 binary）：结果接近 v8b（MindCube ~45%, CrossPoint ~18-19%）
+      → 说明 SmoothAP 只要开启就会触发特征空间相变，权重大小不太重要
+      → 后续方向：探索其他减轻副作用的方法（如限制 LoRA 层数、更早停止 SmoothAP）
+    - 情况 2（连续可调）：介于两个 regime 之间（MindCube ~42-44%, CrossPoint ~20-21%）
+      → 说明 SmoothAP 可以通过权重软着陆，权重 0.1 是一个有前景的折中点
+      → 后续方向：进一步微调权重（0.05, 0.2 等）寻找最优点
+    - 情况 3（非线性突变）：接近 OFF regime（MindCube ~40%, CrossPoint ~22%）
+      → 说明 SmoothAP weight=0.1 不足以触发相变，和关闭效果类似
+      → 后续方向：需要更高权重（如 0.2-0.3）才能触发效应
+  tags: ["co3d", "v8b", "ablation", "smoothap_low_weight"]
+
+data:
+  val_split_ratio: 0.05
+
+training:
+  checkpoint_dir: "results/checkpoints_v8b-SAP01"
+  wandb_name: "bagel_v8b-SAP01"
+  eval_every: 100
+
+loss:
+  smoothap:
+    enabled: true
+    weight: 0.1

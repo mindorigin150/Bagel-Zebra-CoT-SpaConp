@@ -10,6 +10,8 @@ think_trace:
     - "/data2/interleaved-umm/data/questions/v5.1/task4_cot_4step_v5.1/train/train_1.jsonl"
   image_prefix_dir: "/data2/interleaved-umm"
   num_used_data: None
+  enable_gen_smoothap: true
+  num_keypoints: 3000
   weight: 1.0
   is_mandatory: true
   image_transform_args:
@@ -88,11 +90,9 @@ objaverse_cond_gen:
   num_cond_views: 4       # M：条件图数量（vit_image）
   num_gen_views: 4        # N：生成图数量（vae_image，有 MSE loss）
   num_keypoints: 3000
-  pose_encoding: "text"  # "token" 或 "text"
-  pose_dim: 12
   poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"
   obj_list_path: "reference/3DCorrEnhance/data/10k.txt"
-  weight: 0.5
+  weight: 0.1
   is_mandatory: true
   image_transform_args:       # 生成图（vae）
     image_stride: 16

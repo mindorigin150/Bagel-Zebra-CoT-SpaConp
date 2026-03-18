@@ -10,7 +10,11 @@ import pyarrow.parquet as pq
 from .interleave_t2i_dataset import InterleavedBaseIterableDataset
 from ..data_utils import pil_img2rgb
 from ..distributed_iterable_dataset import DistributedIterableDataset
+import numpy as np
+import torch
+
 from ..parquet_utils import init_arrow_pf_fs
+from .objaverse_corr_dataset import _img_coord_2_obj_coord
 
 
 Image.MAX_IMAGE_PIXELS = 200000000
@@ -20,7 +24,140 @@ MegaByte = 2 ** 20
 PngImagePlugin.MAX_TEXT_CHUNK = MaximumDecompressedSize * MegaByte
 
 
-class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, DistributedIterableDataset):
+class _GenSmoothAPMixin:
+    """Shared gen_smoothap helpers for ThinkTrace datasets.
+
+    Requires self.image_prefix_dir, self.num_keypoints,
+    self.enable_gen_smoothap, self.transform (VAE ImageTransform).
+    """
+
+    def _init_gen_smoothap(self, enable_gen_smoothap, num_keypoints):
+        self.enable_gen_smoothap = enable_gen_smoothap
+        self.num_keypoints = num_keypoints
+        self._camera_cache = {}
+
+    def _get_sequence_dir(self, image_path):
+        """Get sequence directory from a relative image path.
+
+        E.g. 'data/raw_images_v5/apple/12_104_640/images/frame000003.jpg'
+          -> '{image_prefix_dir}/data/raw_images_v5/apple/12_104_640'
+        """
+        full = os.path.join(self.image_prefix_dir, image_path)
+        return os.path.dirname(os.path.dirname(full))
+
+    def _load_camera_data(self, sequence_dir):
+        """Load and cache camera_poses.npz for a sequence."""
+        if sequence_dir not in self._camera_cache:
+            npz_path = os.path.join(sequence_dir, 'camera_poses.npz')
+            npz = np.load(npz_path, allow_pickle=True)
+            fname_to_idx = {str(f): i for i, f in enumerate(npz['filenames'])}
+            self._camera_cache[sequence_dir] = (
+                npz['extrinsics'],   # (N, 3, 4)
+                npz['intrinsics'],   # (N, 3, 3)
+                fname_to_idx,
+            )
+        return self._camera_cache[sequence_dir]
+
+    @staticmethod
+    def _scale_intrinsics(K, depth_shape):
+        """Scale K from DA3 process_res=504 calibration to actual depth resolution.
+
+        DA3 outputs intrinsics at its internal processing resolution (cx~w/2,
+        cy~h/2 at that resolution).  The depth map is resized back to the
+        original image resolution, but K is not.  This rescales fx, fy, cx, cy
+        so that K matches the depth/image dimensions.
+        """
+        actual_h, actual_w = depth_shape[:2]
+        calib_w = K[0, 2] * 2   # cx ≈ w/2 at calibration res
+        calib_h = K[1, 2] * 2   # cy ≈ h/2 at calibration res
+        scale_x = actual_w / calib_w
+        scale_y = actual_h / calib_h
+        K_scaled = K.copy()
+        K_scaled[0, 0] *= scale_x  # fx
+        K_scaled[0, 2] *= scale_x  # cx
+        K_scaled[1, 1] *= scale_y  # fy
+        K_scaled[1, 2] *= scale_y  # cy
+        return K_scaled
+
+    def _load_depth_and_keypoints(self, image_path, extrinsic, intrinsic):
+        """Load depth + optional mask, sample keypoints, back-project to 3D.
+
+        Returns (kp2d, kp3d) or None on failure.
+        """
+        seq_dir = self._get_sequence_dir(image_path)
+        frame_stem = os.path.splitext(os.path.basename(image_path))[0]
+
+        depth_path = os.path.join(seq_dir, 'depth', frame_stem + '.png')
+        mask_path = os.path.join(seq_dir, 'masks', frame_stem + '.png')
+
+        if not os.path.isfile(depth_path):
+            return None
+
+        try:
+            depth = np.array(Image.open(depth_path)).astype(np.float32) / 1000.0
+        except Exception:
+            return None
+
+        # Scale intrinsics from DA3 process_res to actual depth resolution
+        intrinsic = self._scale_intrinsics(intrinsic, depth.shape)
+
+        if os.path.isfile(mask_path):
+            mask = np.array(Image.open(mask_path).convert('L'))
+            fg = mask > 0
+        else:
+            fg = depth > 0
+
+        kp2d = np.stack(np.where(fg), -1)[:, ::-1].copy()  # (N, 2) as (x, y)
+        if len(kp2d) == 0:
+            return None
+
+        replace = len(kp2d) < self.num_keypoints
+        chosen = np.random.choice(len(kp2d), self.num_keypoints, replace=replace)
+        kp2d = kp2d[chosen].astype(np.float32)
+
+        # extrinsic (3,4) -> (4,4)
+        pose_4x4 = np.eye(4, dtype=np.float32)
+        pose_4x4[:3, :] = extrinsic
+
+        kp3d = _img_coord_2_obj_coord(kp2d, depth, intrinsic, pose_4x4)
+        return kp2d, kp3d.astype(np.float32)
+
+    def _collect_gen_smoothap_for_image(self, image, image_path):
+        """Collect gen_smoothap keypoint data for one image.
+
+        Returns (scaled_kp2d, kp3d, (lh, lw)) or None.
+        """
+        try:
+            vae_tensor = self.transform(image)
+            h, w = vae_tensor.shape[1:]
+            lh, lw = h // self.transform.stride, w // self.transform.stride
+            orig_w, orig_h = image.size  # PIL (width, height)
+
+            seq_dir = self._get_sequence_dir(image_path)
+            extrinsics, intrinsics, fname_to_idx = self._load_camera_data(seq_dir)
+
+            frame_name = os.path.basename(image_path)
+            if frame_name not in fname_to_idx:
+                return None
+
+            idx = fname_to_idx[frame_name]
+            result = self._load_depth_and_keypoints(
+                image_path, extrinsics[idx], intrinsics[idx]
+            )
+            if result is None:
+                return None
+
+            kp2d, kp3d = result
+            scaled = kp2d.copy()
+            scaled[:, 0] *= lw / orig_w
+            scaled[:, 1] *= lh / orig_h
+            return scaled, kp3d, (lh, lw)
+        except Exception as e:
+            print(f"gen_smoothap: failed for {image_path}: {e}")
+            return None
+
+
+class ThinkTraceJSONLIterableDataset(_GenSmoothAPMixin, InterleavedBaseIterableDataset, DistributedIterableDataset):
     def __init__(
         self, 
         dataset_name, 
@@ -37,27 +174,32 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
         shuffle_lines=True, 
         shuffle_seed=0,
         image_prefix_dir=None,
+        enable_gen_smoothap=False,
+        num_keypoints=3000,
     ):
         """
         Dataset for think-trace style JSONL files with interleaved text and images.
-        
+
         Args:
             dataset_name: Name of the dataset
-            transform: Transform for VAE images  
+            transform: Transform for VAE images
             tokenizer: Text tokenizer
             vit_transform: Transform for VIT images
             jsonl_path_list: List of JSONL file paths
             data_dir_list: List of base directories (should match jsonl_path_list)
             num_used_data: List of number of samples to use from each JSONL. If a value is None or non-positive, all data from that JSONL will be used.
             image_prefix_dir: Absolute path to prepend to relative image paths
+            enable_gen_smoothap: Enable gen_smoothap_data output for VAE images
+            num_keypoints: Number of keypoints to sample per image for gen_smoothap
             Other args: Standard distributed dataset args
         """
         DistributedIterableDataset.__init__(self, dataset_name, local_rank, world_size, num_workers)
         self.transform = transform
-        self.vit_transform = vit_transform  
+        self.vit_transform = vit_transform
         self.tokenizer = tokenizer
         self.data_status = data_status
         self.image_prefix_dir = image_prefix_dir or ""
+        self._init_gen_smoothap(enable_gen_smoothap, num_keypoints)
         
         self.start_of_image = tokenizer.convert_tokens_to_ids('<|vision_start|>')
         self.end_of_image = tokenizer.convert_tokens_to_ids('<|vision_end|>')
@@ -220,6 +362,12 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
             return {}
 
         # 4. Interleave text parts and images from reasoning trace
+        scaled_kp2d_gen = []
+        kp3d_gen = []
+        latent_dims_gen = []
+        local_vae_indices = []
+        vae_count = 0
+
         for i, text_part in enumerate(text_parts):
             # Add text part if not empty
             if text_part.strip():
@@ -240,6 +388,19 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
 
             # Add image if available
             if i < len(loaded_images):
+                # Collect gen_smoothap keypoint data
+                if self.enable_gen_smoothap:
+                    image_path = data_item[image_refs[i]]
+                    gs_result = self._collect_gen_smoothap_for_image(
+                        loaded_images[i], image_path
+                    )
+                    if gs_result is not None:
+                        scaled_kp2d, kp3d, ldims = gs_result
+                        scaled_kp2d_gen.append(scaled_kp2d)
+                        kp3d_gen.append(kp3d)
+                        latent_dims_gen.append(ldims)
+                        local_vae_indices.append(vae_count)
+
                 # Add image with both VAE and VIT processing for full capability
                 data = self._add_image(
                     data,
@@ -249,9 +410,26 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
                     need_vit=True,   # VIT understanding
                     enable_cfg=True,
                 )
+                vae_count += 2  # need_loss + need_vae each add one vae entry
 
         # 5. Add final answer
         data = self._add_text(data, final_answer, need_loss=True, enable_cfg=True, text_type='answer')
+
+        # 6. Assemble gen_smoothap_data if enough views
+        if self.enable_gen_smoothap and len(scaled_kp2d_gen) >= 2:
+            # Normalize kp3d: compute unified extent across all views
+            all_kp3d = np.concatenate(kp3d_gen, axis=0)
+            extent = np.linalg.norm(all_kp3d.max(axis=0) - all_kp3d.min(axis=0))
+            if extent > 1e-6:
+                kp3d_gen = [k / extent for k in kp3d_gen]
+
+            data['gen_smoothap_data'] = {
+                'num_views': len(scaled_kp2d_gen),
+                'pts2d_list': [torch.from_numpy(k).float() for k in scaled_kp2d_gen],
+                'pts3d_list': [torch.from_numpy(k).float() for k in kp3d_gen],
+                'latent_dims': latent_dims_gen,
+                'local_vae_indices': local_vae_indices,
+            }
 
         return data
 
@@ -297,7 +475,7 @@ class ThinkTraceJSONLIterableDataset(InterleavedBaseIterableDataset, Distributed
             print(f"{self.dataset_name} repeat in rank-{self.local_rank} worker-{worker_id}")
 
 
-class ThinkTraceParquetIterableDataset(InterleavedBaseIterableDataset, DistributedIterableDataset):
+class ThinkTraceParquetIterableDataset(_GenSmoothAPMixin, InterleavedBaseIterableDataset, DistributedIterableDataset):
     """
     Dataset for think-trace style Parquet files with interleaved text and images.
 
@@ -332,6 +510,9 @@ class ThinkTraceParquetIterableDataset(InterleavedBaseIterableDataset, Distribut
         shuffle_lines=True,
         shuffle_seed=0,
         parquet_info=None,
+        image_prefix_dir=None,
+        enable_gen_smoothap=False,
+        num_keypoints=3000,
     ):
         """
         Args:
@@ -343,6 +524,9 @@ class ThinkTraceParquetIterableDataset(InterleavedBaseIterableDataset, Distribut
             num_used_data: Number of parquet files to use from each directory (or None for all)
             parquet_info: Dict mapping parquet file paths to their metadata (num_row_groups).
                           If None, will be auto-detected.
+            image_prefix_dir: Absolute path for resolving depth/camera paths (gen_smoothap)
+            enable_gen_smoothap: Enable gen_smoothap_data output for VAE images
+            num_keypoints: Number of keypoints to sample per image for gen_smoothap
             Other args: Standard distributed dataset args
         """
         DistributedIterableDataset.__init__(self, dataset_name, local_rank, world_size, num_workers)
@@ -351,6 +535,8 @@ class ThinkTraceParquetIterableDataset(InterleavedBaseIterableDataset, Distribut
         self.tokenizer = tokenizer
         self.data_status = data_status
         self.shuffle_seed = shuffle_seed
+        self.image_prefix_dir = image_prefix_dir or ""
+        self._init_gen_smoothap(enable_gen_smoothap, num_keypoints)
 
         self.start_of_image = tokenizer.convert_tokens_to_ids('<|vision_start|>')
         self.end_of_image = tokenizer.convert_tokens_to_ids('<|vision_end|>')
@@ -514,7 +700,28 @@ class ThinkTraceParquetIterableDataset(InterleavedBaseIterableDataset, Distribut
                 )
 
             # 5. Add reasoning image if present (with loss for generation)
+            scaled_kp2d_gen = []
+            kp3d_gen = []
+            latent_dims_gen = []
+            local_vae_indices = []
+            vae_count = 0
+
             if reasoning_image is not None:
+                # Collect gen_smoothap keypoint data
+                if self.enable_gen_smoothap and self.image_prefix_dir:
+                    reasoning_image_data = row.get('reasoning_image_0')
+                    img_path = reasoning_image_data.get('path') if isinstance(reasoning_image_data, dict) else None
+                    if img_path:
+                        gs_result = self._collect_gen_smoothap_for_image(
+                            reasoning_image, img_path
+                        )
+                        if gs_result is not None:
+                            s_kp2d, kp3d, ldims = gs_result
+                            scaled_kp2d_gen.append(s_kp2d)
+                            kp3d_gen.append(kp3d)
+                            latent_dims_gen.append(ldims)
+                            local_vae_indices.append(vae_count)
+
                 data = self._add_image(
                     data, reasoning_image,
                     need_loss=True,   # VAE generation loss
@@ -522,6 +729,7 @@ class ThinkTraceParquetIterableDataset(InterleavedBaseIterableDataset, Distribut
                     need_vit=True,    # VIT understanding
                     enable_cfg=True,
                 )
+                vae_count += 2  # need_loss + need_vae each add one vae entry
 
             # 6. Add second reasoning thought if present
             if thought_1.strip():
@@ -540,6 +748,22 @@ class ThinkTraceParquetIterableDataset(InterleavedBaseIterableDataset, Distribut
                 need_loss=True, enable_cfg=True,
                 text_type='answer'
             )
+
+            # 8. Assemble gen_smoothap_data if enough views
+            if self.enable_gen_smoothap and len(scaled_kp2d_gen) >= 2:
+                # Normalize kp3d: compute unified extent across all views
+                all_kp3d = np.concatenate(kp3d_gen, axis=0)
+                extent = np.linalg.norm(all_kp3d.max(axis=0) - all_kp3d.min(axis=0))
+                if extent > 1e-6:
+                    kp3d_gen = [k / extent for k in kp3d_gen]
+
+                data['gen_smoothap_data'] = {
+                    'num_views': len(scaled_kp2d_gen),
+                    'pts2d_list': [torch.from_numpy(k).float() for k in scaled_kp2d_gen],
+                    'pts3d_list': [torch.from_numpy(k).float() for k in kp3d_gen],
+                    'latent_dims': latent_dims_gen,
+                    'local_vae_indices': local_vae_indices,
+                }
 
             return data
 

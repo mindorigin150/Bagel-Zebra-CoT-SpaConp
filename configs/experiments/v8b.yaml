@@ -6,6 +6,10 @@ meta:
     输入 M=4 张条件图 + text 方式注入 pose，生成 N=4 张目标视角图，带 MSE loss。
   tags: ["co3d", "v8b", "objaverse", "cond_gen", "pose_text", "gen_smoothap"]
 
+model:
+  pose_encoding: "text"
+  pose_dim: 12
+
 data:
   dataset_config_file: "./data/configs/co3d_v8b.yaml"
 
