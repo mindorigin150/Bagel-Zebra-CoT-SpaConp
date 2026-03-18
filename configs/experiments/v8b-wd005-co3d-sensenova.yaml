@@ -1,0 +1,14 @@
+__base__: "v8b-wd005-co3d-bagel.yaml"
+
+meta:
+  description: >-
+    v8b-wd005-co3d 在 v8b-wd005 基础上，给 co3d 上 loss，所以区别在于使用 v8b-wd005-co3d.yaml 数据文件
+    v8b-wd005-co3d-sensenova 是训 sensenova 的，如果有进一步提升说明我们的 loss 有用
+
+data:
+  dataset_config_file: "./data/configs/v8b-wd005-co3d.yaml"
+
+training:
+  resume_from: "/data2/models/SenseNova-SI-1.1-BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v8b-wd005-co3d-sensenova"
+  wandb_name: "v8b-wd005-co3d-sensenova"

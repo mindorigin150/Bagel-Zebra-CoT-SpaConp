@@ -10,8 +10,6 @@ think_trace:
     - "/data2/interleaved-umm/data/questions/v5.1/task4_cot_4step_v5.1/train/train_1.jsonl"
   image_prefix_dir: "/data2/interleaved-umm"
   num_used_data: None
-  enable_gen_smoothap: true
-  num_keypoints: 3000
   weight: 1.0
   is_mandatory: true
   image_transform_args:

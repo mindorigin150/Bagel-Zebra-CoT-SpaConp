@@ -1,0 +1,14 @@
+__base__: "v8b-wd005.yaml"
+
+meta:
+  description: >-
+    v8b-wd005-co3d 在 v8b-wd005 基础上，给 co3d 上 loss，所以区别在于使用 v8b-wd005-co3d.yaml 数据文件
+    v8b-wd005-co3d-bagel 是训 bagel 的
+
+data:
+  dataset_config_file: "./data/configs/v8b-wd005-co3d.yaml"
+
+training:
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v8b-wd005-co3d-bagel"
+  wandb_name: "v8b-wd005-co3d-bagel"
