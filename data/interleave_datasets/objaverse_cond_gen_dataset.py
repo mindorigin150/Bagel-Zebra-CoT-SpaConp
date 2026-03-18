@@ -183,13 +183,23 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
             return {}
 
         # 1) Select M+N non-overlapping poses; all C(M+N,2) angles ≤ 120°
-        pose_indices = np.random.choice(num_poses, size=Total, replace=False)
-        for i, j in combinations(range(Total), 2):
-            rot_i = self.poses[pose_indices[i]][:3, :3]
-            rot_j = self.poses[pose_indices[j]][:3, :3]
-            cos_val = np.clip((np.trace(rot_i @ rot_j.T) - 1) / 2, -1.0, 1.0)
-            if np.rad2deg(np.arccos(cos_val)) > 120:
-                return {}
+        max_pose_retries = 100
+        pose_indices = None
+        for _ in range(max_pose_retries):
+            candidate = np.random.choice(num_poses, size=Total, replace=False)
+            valid = True
+            for i, j in combinations(range(Total), 2):
+                rot_i = self.poses[candidate[i]][:3, :3]
+                rot_j = self.poses[candidate[j]][:3, :3]
+                cos_val = np.clip((np.trace(rot_i @ rot_j.T) - 1) / 2, -1.0, 1.0)
+                if np.rad2deg(np.arccos(cos_val)) > 120:
+                    valid = False
+                    break
+            if valid:
+                pose_indices = candidate
+                break
+        if pose_indices is None:
+            return {}
 
         # 2) Independently load M+N views (each independently samples kp2d/kp3d)
         views = []
@@ -343,6 +353,6 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
                     continue
 
             row_start_id = 0
-            # print(
-            #     f"{self.dataset_name} repeat in rank-{self.local_rank} worker-{worker_id}"
-            # )
+            print(
+                f"{self.dataset_name} repeat in rank-{self.local_rank} worker-{worker_id}"
+            )
