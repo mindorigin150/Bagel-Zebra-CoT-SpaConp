@@ -84,6 +84,7 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         data_status=None,
         poses_path="data/obj_poses.npy",
         obj_list_path="data/10k.txt",
+        pose_sampling="reject",
         **kwargs,
     ):
         DistributedIterableDataset.__init__(
@@ -98,8 +99,10 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         self.num_keypoints = num_keypoints
         self.pose_encoding = pose_encoding
         self.pose_dim = pose_dim
+        self.pose_sampling = pose_sampling
         print(f"[ObjaverseCondGen] pose_encoding={self.pose_encoding!r}, "
-              f"num_cond_views={num_cond_views}, num_gen_views={num_gen_views}")
+              f"num_cond_views={num_cond_views}, num_gen_views={num_gen_views}, "
+              f"pose_sampling={self.pose_sampling!r}")
 
         # Camera intrinsics (Objaverse convention)
         self.intrinsic = np.array([
@@ -110,6 +113,22 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
 
         # Load camera poses
         self.poses = np.load(poses_path)
+
+        # Pre-compute neighbor table (poses within 120° of each other)
+        num_poses = self.poses.shape[0]
+        self.valid_neighbors = {}
+        for i in range(num_poses):
+            neighbors = set()
+            for j in range(num_poses):
+                if i == j:
+                    continue
+                cos_val = np.clip(
+                    (np.trace(self.poses[i][:3, :3] @ self.poses[j][:3, :3].T) - 1) / 2,
+                    -1, 1,
+                )
+                if np.rad2deg(np.arccos(cos_val)) <= 120:
+                    neighbors.add(j)
+            self.valid_neighbors[i] = neighbors
 
         # Object list
         with open(obj_list_path, "r") as f:
@@ -182,24 +201,39 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         if num_poses < Total:
             return {}
 
-        # 1) Select M+N non-overlapping poses; all C(M+N,2) angles ≤ 120°
-        max_pose_retries = 100
-        pose_indices = None
-        for _ in range(max_pose_retries):
-            candidate = np.random.choice(num_poses, size=Total, replace=False)
-            valid = True
-            for i, j in combinations(range(Total), 2):
-                rot_i = self.poses[candidate[i]][:3, :3]
-                rot_j = self.poses[candidate[j]][:3, :3]
-                cos_val = np.clip((np.trace(rot_i @ rot_j.T) - 1) / 2, -1.0, 1.0)
-                if np.rad2deg(np.arccos(cos_val)) > 120:
-                    valid = False
+        # 1) Select M+N non-overlapping poses; all pairwise angles ≤ 120°
+        if self.pose_sampling == "greedy":
+            first = np.random.randint(num_poses)
+            selected = [first]
+            candidates = self.valid_neighbors[first].copy()
+            for _ in range(Total - 1):
+                if not candidates:
                     break
-            if valid:
-                pose_indices = candidate
-                break
-        if pose_indices is None:
-            return {}
+                pick = int(np.random.choice(list(candidates)))
+                selected.append(pick)
+                candidates = candidates & self.valid_neighbors[pick]
+                candidates -= set(selected)
+            if len(selected) < Total:
+                return {}
+            pose_indices = np.array(selected)
+        else:  # "reject" — original behaviour
+            max_pose_retries = 100
+            pose_indices = None
+            for _ in range(max_pose_retries):
+                candidate = np.random.choice(num_poses, size=Total, replace=False)
+                valid = True
+                for i, j in combinations(range(Total), 2):
+                    rot_i = self.poses[candidate[i]][:3, :3]
+                    rot_j = self.poses[candidate[j]][:3, :3]
+                    cos_val = np.clip((np.trace(rot_i @ rot_j.T) - 1) / 2, -1.0, 1.0)
+                    if np.rad2deg(np.arccos(cos_val)) > 120:
+                        valid = False
+                        break
+                if valid:
+                    pose_indices = candidate
+                    break
+            if pose_indices is None:
+                return {}
 
         # 2) Independently load M+N views (each independently samples kp2d/kp3d)
         views = []

@@ -81,5 +81,8 @@ DATASET_INFO = {
         'objaverse_10k': {
             'data_dir': '/data1/Bagel-Zebra-CoT-SpaConp/reference/3DCorrEnhance/data/objaverse_renderings',
         },
+        'objaverse_100k': {
+            'data_dir': '/data1/Bagel-Zebra-CoT-SpaConp/reference/3DCorrEnhance/data/objaverse_renderings',
+        },
     },
 }

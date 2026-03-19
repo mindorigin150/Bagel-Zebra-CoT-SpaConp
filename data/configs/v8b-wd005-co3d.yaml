@@ -104,11 +104,11 @@ mindcube_text_cot_jsonl:
 objaverse_cond_gen:
   dataset_names:
   - objaverse_10k
-  num_used_data: 10000
+  num_used_data: 10000    # TODO: 新增 100k 后，后续实验可以换成 100000
   num_cond_views: 4       # M：条件图数量（vit_image）
   num_gen_views: 4        # N：生成图数量（vae_image，有 MSE loss）
   num_keypoints: 3000
-  poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"
+  poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"    # TODO: 新增 100k 后，后续实验换成 100k.txt
   obj_list_path: "reference/3DCorrEnhance/data/10k.txt"
   weight: 0.1
   is_mandatory: true

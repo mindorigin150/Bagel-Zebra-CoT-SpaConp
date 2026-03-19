@@ -52,6 +52,7 @@ class ObjaverseGenCorrIterableDataset(InterleavedBaseIterableDataset, Distribute
         data_status=None,
         poses_path="data/obj_poses.npy",
         obj_list_path="data/10k.txt",
+        pose_sampling="reject",
         **kwargs,
     ):
         DistributedIterableDataset.__init__(
@@ -62,6 +63,7 @@ class ObjaverseGenCorrIterableDataset(InterleavedBaseIterableDataset, Distribute
         self.data_status = data_status
         self.num_keypoints = num_keypoints
         self.num_views = num_views
+        self.pose_sampling = pose_sampling
 
         # Camera intrinsics (Objaverse convention)
         self.intrinsic = np.array([
@@ -72,6 +74,22 @@ class ObjaverseGenCorrIterableDataset(InterleavedBaseIterableDataset, Distribute
 
         # Load poses
         self.poses = np.load(poses_path)
+
+        # Pre-compute neighbor table (poses within 120° of each other)
+        num_poses = self.poses.shape[0]
+        self.valid_neighbors = {}
+        for i in range(num_poses):
+            neighbors = set()
+            for j in range(num_poses):
+                if i == j:
+                    continue
+                cos_val = np.clip(
+                    (np.trace(self.poses[i][:3, :3] @ self.poses[j][:3, :3].T) - 1) / 2,
+                    -1, 1,
+                )
+                if np.rad2deg(np.arccos(cos_val)) <= 120:
+                    neighbors.add(j)
+            self.valid_neighbors[i] = neighbors
 
         # Object list
         with open(obj_list_path, "r") as f:
@@ -145,27 +163,42 @@ class ObjaverseGenCorrIterableDataset(InterleavedBaseIterableDataset, Distribute
         num_poses = self.poses.shape[0]
         N = self.num_views
 
-        # 1) Pick N different poses
+        # 1) Pick N different poses with all pairwise angles <= 120°
         if num_poses < N:
             return {}
-        # 2) Angle filter: all C(N,2) pairs must have angle <= 120°
-        max_pose_retries = 100
-        pose_indices = None
-        for _ in range(max_pose_retries):
-            candidate = np.random.choice(num_poses, size=N, replace=False)
-            valid = True
-            for i, j in combinations(range(N), 2):
-                rot_i = self.poses[candidate[i]][:3, :3]
-                rot_j = self.poses[candidate[j]][:3, :3]
-                cos_val = np.clip((np.trace(rot_i @ rot_j.T) - 1) / 2, -1.0, 1.0)
-                if np.rad2deg(np.arccos(cos_val)) > 120:
-                    valid = False
+
+        if self.pose_sampling == "greedy":
+            first = np.random.randint(num_poses)
+            selected = [first]
+            candidates = self.valid_neighbors[first].copy()
+            for _ in range(N - 1):
+                if not candidates:
                     break
-            if valid:
-                pose_indices = candidate
-                break
-        if pose_indices is None:
-            return {}
+                pick = int(np.random.choice(list(candidates)))
+                selected.append(pick)
+                candidates = candidates & self.valid_neighbors[pick]
+                candidates -= set(selected)
+            if len(selected) < N:
+                return {}
+            pose_indices = np.array(selected)
+        else:  # "reject" — original behaviour
+            max_pose_retries = 100
+            pose_indices = None
+            for _ in range(max_pose_retries):
+                candidate = np.random.choice(num_poses, size=N, replace=False)
+                valid = True
+                for i, j in combinations(range(N), 2):
+                    rot_i = self.poses[candidate[i]][:3, :3]
+                    rot_j = self.poses[candidate[j]][:3, :3]
+                    cos_val = np.clip((np.trace(rot_i @ rot_j.T) - 1) / 2, -1.0, 1.0)
+                    if np.rad2deg(np.arccos(cos_val)) > 120:
+                        valid = False
+                        break
+                if valid:
+                    pose_indices = candidate
+                    break
+            if pose_indices is None:
+                return {}
 
         # 3) Load N views
         views = []
