@@ -36,14 +36,36 @@ class _GenSmoothAPMixin:
         self.num_keypoints = num_keypoints
         self._camera_cache = {}
 
+    @staticmethod
+    def _normalize_frame_name(filename):
+        """Strip _source/_target suffix from track_image filenames."""
+        return re.sub(r'_(source|target)(?=\.\w+$)', '', filename)
+
     def _get_sequence_dir(self, image_path):
         """Get sequence directory from a relative image path.
 
         E.g. 'data/raw_images_v5/apple/12_104_640/images/frame000003.jpg'
           -> '{image_prefix_dir}/data/raw_images_v5/apple/12_104_640'
+
+        For track_images (task4), paths have an extra subdirectory level:
+        'data/raw_images_v5/apple/12_104_640/track_images/5/frame000060_source.jpg'
+          -> need 3 dirname levels instead of 2
         """
         full = os.path.join(self.image_prefix_dir, image_path)
+        if '/track_images/' in image_path:
+            return os.path.dirname(os.path.dirname(os.path.dirname(full)))
         return os.path.dirname(os.path.dirname(full))
+
+    def _get_data_sequence_dir(self, image_path):
+        """Get sequence dir for depth/masks/camera data.
+
+        Falls back to original/ for track_images paths, since raw_images_v5/
+        is a sparse subset and track_images can reference frames not in it.
+        """
+        seq_dir = self._get_sequence_dir(image_path)
+        if '/track_images/' in image_path:
+            seq_dir = re.sub(r'/raw_images_v\d+/', '/original/', seq_dir)
+        return seq_dir
 
     def _load_camera_data(self, sequence_dir):
         """Load and cache camera_poses.npz for a sequence."""
@@ -84,11 +106,14 @@ class _GenSmoothAPMixin:
 
         Returns (kp2d, kp3d) or None on failure.
         """
-        seq_dir = self._get_sequence_dir(image_path)
-        frame_stem = os.path.splitext(os.path.basename(image_path))[0]
+        seq_dir = self._get_data_sequence_dir(image_path)
+        frame_stem = os.path.splitext(self._normalize_frame_name(os.path.basename(image_path)))[0]
 
         depth_path = os.path.join(seq_dir, 'depth', frame_stem + '.png')
-        mask_path = os.path.join(seq_dir, 'masks', frame_stem + '.png')
+        # CO3D masks can be .jpg or .png — try .jpg first
+        mask_path = os.path.join(seq_dir, 'masks', frame_stem + '.jpg')
+        if not os.path.isfile(mask_path):
+            mask_path = os.path.join(seq_dir, 'masks', frame_stem + '.png')
 
         if not os.path.isfile(depth_path):
             return None
@@ -133,10 +158,10 @@ class _GenSmoothAPMixin:
             lh, lw = h // self.transform.stride, w // self.transform.stride
             orig_w, orig_h = image.size  # PIL (width, height)
 
-            seq_dir = self._get_sequence_dir(image_path)
+            seq_dir = self._get_data_sequence_dir(image_path)
             extrinsics, intrinsics, fname_to_idx = self._load_camera_data(seq_dir)
 
-            frame_name = os.path.basename(image_path)
+            frame_name = self._normalize_frame_name(os.path.basename(image_path))
             if frame_name not in fname_to_idx:
                 return None
 
