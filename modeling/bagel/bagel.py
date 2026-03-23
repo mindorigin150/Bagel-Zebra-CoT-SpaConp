@@ -266,10 +266,15 @@ class Bagel(PreTrainedModel):
         gen_smoothap_output = None
         if (self.config.visual_gen and gen_smoothap_pairs is not None
                 and len(gen_smoothap_pairs) > 0):
-            gen_smoothap_output = self._compute_gen_smoothap(
-                last_hidden_state, packed_vae_token_indexes,
-                patchified_vae_latent_shapes, gen_smoothap_pairs,
-            )
+            try:
+                gen_smoothap_output = self._compute_gen_smoothap(
+                    last_hidden_state, packed_vae_token_indexes,
+                    patchified_vae_latent_shapes, gen_smoothap_pairs,
+                )
+            except RuntimeError as e:
+                print(f"[WARNING] gen_smoothap failed ({e}), skipping for this step")
+                torch.cuda.empty_cache()
+                gen_smoothap_output = None
 
         mse = None
         if self.config.visual_gen:

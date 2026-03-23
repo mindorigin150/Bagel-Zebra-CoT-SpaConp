@@ -8,5 +8,6 @@ data:
   dataset_config_file: "./data/configs/v8b.1-wd005-co3d-64views.yaml"
 
 training:
+  auto_resume: true
   checkpoint_dir: "results/checkpoints_v8b.1-wd005-co3d-64views-sensenova"
   wandb_name: "v8b.1-wd005-co3d-64views-sensenova"

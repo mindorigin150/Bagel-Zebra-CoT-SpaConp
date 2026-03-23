@@ -753,6 +753,7 @@ def main():
         collate_fn=collate_wrapper(),
         drop_last=True,
         prefetch_factor=data_args.prefetch_factor,
+        timeout=300,  # 5-min timeout to prevent worker hangs from deadlocking NCCL
     )
 
     # Setup validation DataLoader
@@ -814,12 +815,21 @@ def main():
     if ema_model is not None:
         ema_model.eval()
 
+    # Diagnostic: per-rank status file (overwritten each stage, zero stdout noise).
+    # After NCCL timeout, run: cat /tmp/rank_*_status.txt
+    _rank = dist.get_rank()
+    def _update_status(step, stage, extra=""):
+        mem = torch.cuda.max_memory_allocated() // 1024 // 1024
+        with open(f"/tmp/rank_{_rank}_status.txt", "w") as _f:
+            _f.write(f"step={step} stage={stage} gpu_mem={mem}MB {extra}\n")
+
     # train loop
     best_val_loss = float("inf")
     start_time = time()
     stop_at_step = training_args.stop_at_step if training_args.stop_at_step is not None else training_args.total_steps
     logger.info(f"Training for {training_args.total_steps} steps (will stop at {stop_at_step}), starting at {train_step}...")
     for curr_step, data in enumerate(train_loader, start=train_step):
+        _update_status(curr_step, "data_loaded")
         data = data.cuda(device).to_dict()
         data_indexes = data.pop('batch_data_indexes', None)
         ce_loss_weights = data.pop('ce_loss_weights', None)
@@ -827,10 +837,12 @@ def main():
         gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
         packed_pose_indexes = data.pop('packed_pose_indexes', None)
         packed_pose_tensors = data.pop('packed_pose_tensors', None)
+        _update_status(curr_step, "vae_encode")
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
             if training_args.visual_gen:
                 with torch.no_grad():
                     data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
+            _update_status(curr_step, "forward")
             loss_dict = fsdp_model(
                 **data,
                 smoothap_pairs=smoothap_pairs,
@@ -839,6 +851,7 @@ def main():
                 packed_pose_tensors=packed_pose_tensors,
             )
 
+        _update_status(curr_step, "loss_compute")
         # --- Loss computation via modular loss system ---
         loss_context = {"device": device, "world_size": dist.get_world_size()}
         loss_context["curr_step"] = curr_step
@@ -905,7 +918,9 @@ def main():
             loss = torch.tensor(0.0, device=device, requires_grad=True)
         
         optimizer.zero_grad()
+        _update_status(curr_step, "backward", extra=f"loss={loss.item():.4f}")
         loss.backward()
+        _update_status(curr_step, "optimizer")
         total_norm = fsdp_model.clip_grad_norm_(training_args.max_grad_norm)
         optimizer.step()
         scheduler.step()
