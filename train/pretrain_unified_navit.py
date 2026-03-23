@@ -897,10 +897,12 @@ def main():
         else:
             loss_dict["gen_smoothap"] = torch.tensor(0, device=device)
 
-        # Skip training step if loss is NaN
+        # Replace NaN loss with zero to keep all FSDP ranks in sync.
+        # Using `continue` would skip backward/optimizer which contain
+        # collective ops (allgather/reduce_scatter), causing NCCL deadlock.
         if torch.isnan(loss):
-            logger.warning(f"Step {curr_step}: Loss is NaN, skipping this step")
-            continue
+            logger.warning(f"Step {curr_step}: Loss is NaN, replacing with zero loss to keep ranks in sync")
+            loss = torch.tensor(0.0, device=device, requires_grad=True)
         
         optimizer.zero_grad()
         loss.backward()
