@@ -496,6 +496,8 @@ class PackedDataset(torch.utils.data.IterableDataset):
         curr = sequence_status['curr']
         curr_rope_id = 0
         sample_lens = 0
+        sample_vae_idx = 0              # tracks position in sequence_plan's vae_image items
+        local_to_global_vae = {}        # sample-local vae index → global vae index
 
         for item in sequence_plan:
             split_start = item.get('split_start', True)
@@ -591,13 +593,14 @@ class PackedDataset(torch.utils.data.IterableDataset):
 
             elif item['type'] == 'vae_image':
                 image_tensor = image_tensor_list.pop(0)
+                curr_local_vae = sample_vae_idx
+                sample_vae_idx += 1
                 if item['enable_cfg'] == 1 and random.random() < self.data_config.vae_cond_dropout_prob:
                     # FIXME fix vae dropout in video2video setting.
                     curr_rope_id += 1
                     continue
 
-                
-
+                local_to_global_vae[curr_local_vae] = len(sequence_status['vae_latent_shapes'])
 
                 # add a <|startofimage|> token
                 sequence_status['packed_text_ids'].append(self.start_of_image)
@@ -698,17 +701,21 @@ class PackedDataset(torch.utils.data.IterableDataset):
             num_vae_images = len(sequence_status['vae_latent_shapes'])
             if 'local_vae_indices' in pair_data:
                 # Explicit mapping: convert sample-local vae indices to global
-                n_vae_in_sample = sum(
-                    1 for item in sample['sequence_plan'] if item['type'] == 'vae_image'
-                )
-                base = num_vae_images - n_vae_in_sample
+                # using the actual mapping built during pack_sequence
+                # (the old base-offset approach broke when CFG dropout
+                #  dropped vae_image items, shifting the count)
                 pair_data['vae_image_indices'] = [
-                    base + i for i in pair_data.pop('local_vae_indices')
+                    local_to_global_vae[i]
+                    for i in pair_data.pop('local_vae_indices')
+                    if i in local_to_global_vae
                 ]
             else:
                 # Legacy: the last N VAE images in the packed sequence belong to this sample.
                 pair_data['vae_image_indices'] = list(range(num_vae_images - N, num_vae_images))
-            sequence_status['gen_smoothap_pairs'].append(pair_data)
+            # Only append if we have enough valid views
+            if len(pair_data.get('vae_image_indices', [])) >= 2:
+                pair_data['num_views'] = len(pair_data['vae_image_indices'])
+                sequence_status['gen_smoothap_pairs'].append(pair_data)
 
         sequence_status['curr'] = curr
         sequence_status['sample_lens'].append(sample_lens)
