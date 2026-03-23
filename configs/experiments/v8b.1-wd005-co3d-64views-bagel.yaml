@@ -1,0 +1,12 @@
+__base__: "v8b-wd005-co3d-bagel.yaml"
+
+meta:
+  description: >-
+    v8b.1-wd005-co3d 在 v8b-wd005-co3d 基础上，使用 v8b.1-wd005-co3d-64views.yaml 作为数据配置，三个改动： task4 也能算 smoothap loss ，以及 objaverse 使用 64view 代替 42 view，以及使用贪心采样
+
+data:
+  dataset_config_file: "./data/configs/v8b.1-wd005-co3d-64views.yaml"
+
+training:
+  checkpoint_dir: "results/checkpoints_v8b.1-wd005-co3d-64views-bagel"
+  wandb_name: "v8b.1-wd005-co3d-64views-bagel"
