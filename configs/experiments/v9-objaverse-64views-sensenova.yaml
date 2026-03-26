@@ -1,0 +1,12 @@
+__base__: "v9-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    v9-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain 3000 个 step , 后面再在此基础上继续 post train
+  tags: ["co3d", "v9", "objaverse-pretrain", "cond_gen", "gen_smoothap", "sensenova"]
+
+
+training:
+  resume_from: "/data2/models/SenseNova-SI-1.1-BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v9-objaverse-64views-sensenova"
+  wandb_name: "bagel_v9-objaverse-64views-sensenova"

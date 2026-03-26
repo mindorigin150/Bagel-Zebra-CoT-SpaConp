@@ -2,8 +2,8 @@ __base__: "../base.yaml"
 
 meta:
   description: >-
-    v9-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain, 
-  tags: ["co3d", "v9", "objaverse-pretrain", "cond_gen", "gen_smoothap"]
+    v9-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain 3000 个 step , 后面再在此基础上继续 post train
+  tags: ["co3d", "v9", "objaverse-pretrain", "cond_gen", "gen_smoothap", "bagel"]
 
 data:
   dataset_config_file: "./data/configs/v9-objaverse-64views.yaml"
@@ -19,8 +19,8 @@ training:
   save_every: 500
   auto_resume: true
   resume_from: "/data2/models/BAGEL-7B-MoT"
-  checkpoint_dir: "results/checkpoints_v9-objaverse-64views"
-  wandb_name: "bagel_v9-objaverse-64views"
+  checkpoint_dir: "results/checkpoints_v9-objaverse-64views-bagel"
+  wandb_name: "bagel_v9-objaverse-64views-bagel"
   freeze_vit: true
   lora_r: 16
   lora_num_layers: 8
