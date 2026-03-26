@@ -14,6 +14,7 @@ data:
   val_split_ratio: 0.02
 
 training:
+  visual_und: false
   warmup_steps: 100
   total_steps: 3000
   save_every: 500
