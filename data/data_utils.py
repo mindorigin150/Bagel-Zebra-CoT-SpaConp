@@ -160,31 +160,9 @@ def add_special_tokens(tokenizer):
         eos_token_id=eos_token_id,
         start_of_image=start_of_image,
         end_of_image=end_of_image,
-        pose_token_id=None,
     )
 
     return tokenizer, new_token_ids, num_new_tokens
-
-
-def add_pose_token(tokenizer):
-    """Add <|pose|> special token for pose_encoding='token' mode.
-    Returns (tokenizer, pose_token_id, num_added).
-    Call AFTER loading checkpoint, then resize embeddings with the new vocab size.
-    """
-    all_special_tokens = []
-    for k, v in tokenizer.special_tokens_map.items():
-        if isinstance(v, str):
-            all_special_tokens.append(v)
-        elif isinstance(v, list):
-            all_special_tokens += v
-
-    new_tokens = []
-    if '<|pose|>' not in all_special_tokens:
-        new_tokens.append('<|pose|>')
-
-    num_added = tokenizer.add_tokens(new_tokens)
-    pose_token_id = tokenizer.convert_tokens_to_ids('<|pose|>')
-    return tokenizer, pose_token_id, num_added
 
 
 def len2weight(x, loss_reduction='square'):

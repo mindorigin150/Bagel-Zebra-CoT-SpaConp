@@ -14,3 +14,4 @@ model_bf16.safetensors
 zebra-cot.tar.gz
 reasoning_output*
 datasets
+scripts/vis/output

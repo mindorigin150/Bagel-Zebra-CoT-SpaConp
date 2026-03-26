@@ -1,0 +1,47 @@
+__base__: "../base.yaml"
+
+meta:
+  description: >-
+    v9-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain, 
+  tags: ["co3d", "v9", "objaverse-pretrain", "cond_gen", "gen_smoothap"]
+
+data:
+  dataset_config_file: "./data/configs/v9-objaverse-64views.yaml"
+  expected_num_tokens: 81920
+  max_num_tokens: 90000
+  max_num_tokens_per_sample: 81920
+  prefer_buffer_before: 30000
+  val_split_ratio: 0.02
+
+training:
+  warmup_steps: 100
+  total_steps: 3000
+  save_every: 500
+  auto_resume: true
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v9-objaverse-64views"
+  wandb_name: "bagel_v9-objaverse-64views"
+  freeze_vit: true
+  lora_r: 16
+  lora_num_layers: 8
+  num_shard: 7
+  weight_decay: 0.01
+  eval_every: 100
+  eval_steps: 15
+
+loss:
+  gen_smoothap:
+    enabled: true
+    weight: 1.0
+    temperature: 0.1
+    temp_schedule: "cosine"
+    temp_start: 0.1
+    temp_end: 0.01
+    temp_steps: 500
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 500
+
+distributed:
+  num_gpus: 7

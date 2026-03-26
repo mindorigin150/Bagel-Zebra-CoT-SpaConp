@@ -25,7 +25,7 @@ from transformers.optimization import (
 )
 
 from data.dataset_base import DataConfig, PackedDataset, collate_wrapper
-from data.data_utils import add_special_tokens, add_pose_token
+from data.data_utils import add_special_tokens
 from modeling.autoencoder import load_ae
 from modeling.bagel import (
     BagelConfig, Bagel, Qwen2Config, Qwen2ForCausalLM, SiglipVisionConfig, SiglipVisionModel
@@ -116,14 +116,6 @@ class ModelArguments:
         metadata={"help": "Probability of dropping ViT visual features during training."}
     )
 
-    pose_encoding: str = field(
-        default="text",
-        metadata={"help": "'text' or 'token'. Token mode creates a learned pose_proj embedding."}
-    )
-    pose_dim: int = field(
-        default=12,
-        metadata={"help": "Dimension of pose vector (12 = flattened 3x4 extrinsic matrix)."}
-    )
 
 
 @dataclass
@@ -424,8 +416,8 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
         ce_loss_weights = data.pop('ce_loss_weights', None)
         smoothap_pairs = data.pop('smoothap_pairs', None)
         gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
-        packed_pose_indexes = data.pop('packed_pose_indexes', None)
-        packed_pose_tensors = data.pop('packed_pose_tensors', None)
+        data.pop('packed_pose_indexes', None)
+        data.pop('packed_pose_tensors', None)
         data.pop('batch_data_indexes', None)
 
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
@@ -435,8 +427,6 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
                 **data,
                 smoothap_pairs=smoothap_pairs,
                 gen_smoothap_pairs=gen_smoothap_pairs,
-                packed_pose_indexes=packed_pose_indexes,
-                packed_pose_tensors=packed_pose_tensors,
             )
 
         # Build loss context
@@ -584,8 +574,6 @@ def main():
         connector_act=model_args.connector_act,
         interpolate_pos=model_args.interpolate_pos,
         timestep_shift=training_args.timestep_shift,
-        pose_encoding=model_args.pose_encoding,
-        pose_dim=model_args.pose_dim,
     )
     model = Bagel(
         language_model, 
@@ -642,18 +630,6 @@ def main():
         resume_from, logger, model, ema_model, resume_from_ema=finetune_from_ema
     )
 
-    # After checkpoint is loaded, conditionally add <|pose|> token for pose_encoding='token'.
-    # This must happen AFTER load_state_dict so the embedding shape matches the checkpoint.
-    if getattr(config, 'pose_encoding', 'text') == 'token':
-        tokenizer, pose_token_id, pose_num_added = add_pose_token(tokenizer)
-        new_token_ids['pose_token_id'] = pose_token_id
-        if pose_num_added > 0:
-            model.language_model.resize_token_embeddings(len(tokenizer))
-            model.config.llm_config.vocab_size = len(tokenizer)
-            model.language_model.config.vocab_size = len(tokenizer)
-            if ema_model is not None:
-                ema_model.language_model.resize_token_embeddings(len(tokenizer))
-            logger.info(f"Added <|pose|> token (id={pose_token_id}), vocab size -> {len(tokenizer)}")
     ema_model = fsdp_ema_setup(ema_model, fsdp_config) if training_args.enable_ema and ema_model is not None else None
     fsdp_model = fsdp_wrapper(model, fsdp_config)
     apply_activation_checkpointing(
@@ -723,9 +699,6 @@ def main():
         dataset_config.cot_loss_weight = _ce_cfg.get("cot_loss_weight", 1.0)
     else:
         dataset_config.cot_loss_weight = 1.0
-    # Pass pose config from model level (single source of truth)
-    dataset_config.pose_encoding = model_args.pose_encoding
-    dataset_config.pose_dim = model_args.pose_dim
     train_dataset = PackedDataset(
         dataset_config,
         tokenizer=tokenizer,
@@ -773,8 +746,6 @@ def main():
             val_dataset_config.vae_cond_dropout_prob = model_args.vae_cond_dropout_prob
             val_dataset_config.vit_cond_dropout_prob = model_args.vit_cond_dropout_prob
         val_dataset_config.cot_loss_weight = dataset_config.cot_loss_weight
-        val_dataset_config.pose_encoding = model_args.pose_encoding
-        val_dataset_config.pose_dim = model_args.pose_dim
         val_dataset = PackedDataset(
             val_dataset_config,
             tokenizer=tokenizer,
@@ -835,8 +806,8 @@ def main():
         ce_loss_weights = data.pop('ce_loss_weights', None)
         smoothap_pairs = data.pop('smoothap_pairs', None)
         gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
-        packed_pose_indexes = data.pop('packed_pose_indexes', None)
-        packed_pose_tensors = data.pop('packed_pose_tensors', None)
+        data.pop('packed_pose_indexes', None)
+        data.pop('packed_pose_tensors', None)
         _update_status(curr_step, "vae_encode")
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
             if training_args.visual_gen:
@@ -847,8 +818,6 @@ def main():
                 **data,
                 smoothap_pairs=smoothap_pairs,
                 gen_smoothap_pairs=gen_smoothap_pairs,
-                packed_pose_indexes=packed_pose_indexes,
-                packed_pose_tensors=packed_pose_tensors,
             )
 
         _update_status(curr_step, "loss_compute")

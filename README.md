@@ -114,6 +114,16 @@ prompt = "Subtract all cylinders. Add 1 red sphere. How many objects are left?"
 image = Image.open('test_images/image.png')
 ```
 
+### Visualization
+
+Generate data composition and training configuration charts:
+
+```bash
+python scripts/vis/generate_full_report.py
+```
+
+See [`scripts/vis/README.md`](scripts/vis/README.md) for details.
+
 ### Training
 For training, run
 

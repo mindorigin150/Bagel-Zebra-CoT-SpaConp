@@ -33,8 +33,6 @@ class DataConfig:
         vit_patch_size=14,
         max_num_patch_per_side=70,
         cot_loss_weight=1.0,
-        pose_encoding='text',
-        pose_dim=12,
     ):
         self.grouped_datasets = grouped_datasets
         self.text_cond_dropout_prob = text_cond_dropout_prob
@@ -45,8 +43,6 @@ class DataConfig:
         self.vae_image_downsample = vae_image_downsample
         self.max_latent_size = max_latent_size
         self.cot_loss_weight = cot_loss_weight
-        self.pose_encoding = pose_encoding
-        self.pose_dim = pose_dim
 
 
 class PackedDataset(torch.utils.data.IterableDataset):
@@ -161,9 +157,7 @@ class PackedDataset(torch.utils.data.IterableDataset):
             # (single source of truth from experiment YAML model section)
             dataset_cls = DATASET_REGISTRY[grouped_dataset_name]
             _init_params = inspect.signature(dataset_cls.__init__).parameters
-            if 'pose_encoding' in _init_params:
-                dataset_args['pose_encoding'] = self.data_config.pose_encoding
-                dataset_args['pose_dim'] = self.data_config.pose_dim
+            # pose_encoding removed — camera poses always use text descriptions
 
             resume_data_status = dataset_args.pop('resume_data_status', True)
             if data_status is not None and grouped_dataset_name in data_status.keys() and resume_data_status:
@@ -214,8 +208,6 @@ class PackedDataset(torch.utils.data.IterableDataset):
             packed_vit_token_indexes    = list(),
             smoothap_pairs              = list(),
             gen_smoothap_pairs          = list(),
-            packed_pose_indexes         = list(),
-            packed_pose_tensors         = list(),
         )
         return sequence_status
 
@@ -275,11 +267,6 @@ class PackedDataset(torch.utils.data.IterableDataset):
         # Gen SmoothAP multiview pairs (generation-side)
         if len(sequence_status['gen_smoothap_pairs']) > 0:
             data['gen_smoothap_pairs'] = sequence_status['gen_smoothap_pairs']
-
-        # Pose token indexes and tensors (for pose_encoding='token')
-        if len(sequence_status['packed_pose_indexes']) > 0:
-            data['packed_pose_indexes'] = torch.tensor(sequence_status['packed_pose_indexes'])
-            data['packed_pose_tensors'] = sequence_status['packed_pose_tensors']
 
         # Debug printing for rank 0
         # if self.local_rank == 0:
@@ -664,22 +651,6 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 elif item['loss'] == 0:
                     curr_rope_id += 1
 
-            elif item['type'] == 'pose_token':
-                # pose_tensor is (12,) raw pose data; occupies one causal token slot.
-                # Use pose_token_id if available, otherwise use 0 as placeholder.
-                # The embedding at this position will be overwritten by pose_proj
-                # in forward(), so the actual token id doesn't matter.
-                placeholder_id = self.pose_token_id if self.pose_token_id is not None else 0
-                pose_tensor = sample['pose_tensor_list'].pop(0)
-                sequence_status['packed_text_ids'].append(placeholder_id)
-                sequence_status['packed_text_indexes'].append(curr)
-                sequence_status['packed_pose_indexes'].append(curr)
-                sequence_status['packed_pose_tensors'].append(pose_tensor)
-                curr += 1
-                curr_split_len += 1
-                attn_modes.append("causal")
-                sequence_status['packed_position_ids'].extend([curr_rope_id])
-                curr_rope_id += 1
 
             if item.get('split_end', True):
                 split_lens.append(curr_split_len)
@@ -776,9 +747,6 @@ class SimpleCustomBatch:
         if "gen_smoothap_pairs" in data.keys():
             self.gen_smoothap_pairs = data["gen_smoothap_pairs"]
 
-        if "packed_pose_indexes" in data.keys():
-            self.packed_pose_indexes = data["packed_pose_indexes"]
-            self.packed_pose_tensors = data["packed_pose_tensors"]
 
     def pin_memory(self):
         self.packed_text_ids = self.packed_text_ids.pin_memory()
@@ -824,9 +792,6 @@ class SimpleCustomBatch:
                     elif isinstance(v, list) and len(v) > 0 and isinstance(v[0], torch.Tensor):
                         pair[k] = [t.pin_memory() for t in v]
 
-        if hasattr(self, 'packed_pose_indexes'):
-            self.packed_pose_indexes = self.packed_pose_indexes.pin_memory()
-            self.packed_pose_tensors = [t.pin_memory() for t in self.packed_pose_tensors]
 
         return self
 
@@ -874,9 +839,6 @@ class SimpleCustomBatch:
                     elif isinstance(v, list) and len(v) > 0 and isinstance(v[0], torch.Tensor):
                         pair[k] = [t.to(device) for t in v]
 
-        if hasattr(self, 'packed_pose_indexes'):
-            self.packed_pose_indexes = self.packed_pose_indexes.to(device)
-            self.packed_pose_tensors = [t.to(device) for t in self.packed_pose_tensors]
 
         return self
 
@@ -923,9 +885,6 @@ class SimpleCustomBatch:
         if hasattr(self, 'gen_smoothap_pairs'):
             data['gen_smoothap_pairs'] = self.gen_smoothap_pairs
 
-        if hasattr(self, 'packed_pose_indexes'):
-            data['packed_pose_indexes'] = self.packed_pose_indexes
-            data['packed_pose_tensors'] = self.packed_pose_tensors
 
         return data
 

@@ -1,0 +1,23 @@
+objaverse_cond_gen:
+  dataset_names:
+  - objaverse_100k    # NEW
+  num_used_data: 100000
+  num_cond_views: 1          # fallback when max_* not set
+  num_gen_views: 1           # fallback when max_* not set
+  max_cond_views: 4          # M ∈ [1, 4] random per sample
+  max_gen_views: 4           # N ∈ [1, 4] random per sample
+  chain_prob: 0.5            # P(chain mode) when M=1, N>1
+  num_keypoints: 3000
+  poses_path: "reference/3DCorrEnhance/data/obj_poses_64.npy"   # NEW
+  obj_list_path: "reference/3DCorrEnhance/data/100k.txt"        # NEW
+  pose_sampling: "greedy"   # NEW
+  weight: 1.0
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
