@@ -33,7 +33,7 @@ training:
 loss:
   gen_smoothap:
     enabled: true
-    weight: 1.0
+    weight: 0.1
     temperature: 0.1
     temp_schedule: "cosine"
     temp_start: 0.1
