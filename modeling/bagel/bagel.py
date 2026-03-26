@@ -180,6 +180,7 @@ class Bagel(PreTrainedModel):
         else:
             attention_mask = nested_attention_masks
 
+        smoothap_output = None
         # if self.config.visual_und and vit_token_seqlens is not None:
         if self.config.visual_und:
             cu_seqlens = torch.nn.functional.pad(torch.cumsum(vit_token_seqlens, dim=0), (1, 0))
@@ -193,7 +194,6 @@ class Bagel(PreTrainedModel):
             )
 
             # === SmoothAP feature extraction branch ===
-            smoothap_output = None
             if smoothap_pairs is not None and len(smoothap_pairs) > 0:
                 smoothap_output = self._compute_smoothap(
                     packed_vit_token_embed, vit_token_seqlens, smoothap_pairs
