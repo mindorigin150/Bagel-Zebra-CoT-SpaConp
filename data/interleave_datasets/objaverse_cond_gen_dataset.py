@@ -134,12 +134,12 @@ def _horizontal_label(delta_az, ref_label="the reference"):
     if a < 15:
         return f"from a similar horizontal angle as {ref_label}"
     if a < 60:
-        return f"slightly {side} of {ref_label}"
+        return f"slightly {side} around the object from {ref_label}"
     if a < 120:
-        return f"{side} of {ref_label}"
+        return f"{side} around the object from {ref_label}"
     if a < 165:
-        return f"far {side} of {ref_label}"
-    return f"from the opposite side of {ref_label}"
+        return f"far {side} around the object from {ref_label}"
+    return f"from the opposite side of the object from {ref_label}"
 
 
 def _pose_to_natural_text(pose_ref, pose_tgt, ref_label="the reference view"):
@@ -177,7 +177,7 @@ def _pose_to_natural_text(pose_ref, pose_tgt, ref_label="the reference view"):
 
     desc = f"Based on {ref_label}, generate a novel view of the object {el_label}, {h_label}."
     if parts:
-        desc += f" The camera orbits {' and '.join(parts)} from {ref_label}."
+        desc += f" The camera orbits around the object {' and '.join(parts)} from {ref_label}."
     if roll_r >= 10:
         direction = "clockwise" if d_roll >= 0 else "counterclockwise"
         desc += f" The view tilts about {roll_r}\u00b0 {direction}."
