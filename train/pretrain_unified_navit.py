@@ -31,13 +31,14 @@ from modeling.bagel import (
     BagelConfig, Bagel, Qwen2Config, Qwen2ForCausalLM, SiglipVisionConfig, SiglipVisionModel
 )
 from modeling.qwen2 import Qwen2Tokenizer
-from train.train_utils import create_logger, get_latest_ckpt
+from train.train_utils import create_logger, get_latest_ckpt, param_grad_norm
 from train.fsdp_utils import (
     FSDPCheckpoint, FSDPConfig, grad_checkpoint_check_fn, fsdp_wrapper,
     fsdp_ema_setup, fsdp_ema_update,
 )
 import json as _json
 from train.losses import build_losses, compute_total_loss
+from train.losses.mgda import apply_mgda
 
 
 @dataclass
@@ -451,7 +452,7 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
                 loss_dict["mse"] = None
             loss_context["total_mse_tokens"] = torch.tensor(0, device=device)
 
-        loss, loss_log = compute_total_loss(active_losses, loss_dict, loss_context)
+        loss, loss_log, _ = compute_total_loss(active_losses, loss_dict, loss_context)
 
         total_loss_sum += loss.item()
         for key, value in loss_log.items():
@@ -856,9 +857,20 @@ def main():
                     "LOSS_CONFIG environment variable is not set. "
                     "Please launch via launch.py with a YAML config that includes a 'loss:' section."
                 )
-            active_losses = build_losses(_json.loads(_loss_cfg_str))
+            _loss_cfg = _json.loads(_loss_cfg_str)
+            active_losses = build_losses(_loss_cfg)
+            # MGDA config
+            _mgda_cfg = _loss_cfg.get("mgda", {})
+            use_mgda = _mgda_cfg.get("enabled", False)
+            mgda_tasks = _mgda_cfg.get("tasks", [])
 
-        loss, loss_log = compute_total_loss(active_losses, loss_dict, loss_context)
+        loss, loss_log, grad_losses = compute_total_loss(active_losses, loss_dict, loss_context)
+
+        # --- MGDA: dynamically reweight losses at the branching point ---
+        branching_state = loss_dict.pop("_branching_state", None)
+        mgda_alphas = {}
+        if use_mgda and branching_state is not None and branching_state.requires_grad:
+            loss, mgda_alphas = apply_mgda(grad_losses, branching_state, mgda_tasks)
 
         # Update loss_dict for downstream logging
         loss_dict = {}
@@ -922,6 +934,15 @@ def main():
             wandb_log['total_ce_tokens'] = total_ce_tokens.item()
             wandb_log['total_norm'] = total_norm.item()
             wandb_log['total_samples'] = total_samples.item()
+
+            # Per-task gradient norm monitoring
+            wandb_log['grad_norm/gen_refine_conv'] = param_grad_norm(fsdp_model, "gen_refine_conv")
+            wandb_log['grad_norm/llm2vae'] = param_grad_norm(fsdp_model, "llm2vae")
+            wandb_log['grad_norm/lm_head'] = param_grad_norm(fsdp_model, "lm_head")
+
+            # MGDA alpha logging
+            for name, alpha in mgda_alphas.items():
+                wandb_log[f'mgda/alpha_{name}'] = alpha
 
             mem_allocated = torch.tensor(torch.cuda.max_memory_allocated() / 1024**2, device=device)
             dist.all_reduce(mem_allocated, op=dist.ReduceOp.MAX)

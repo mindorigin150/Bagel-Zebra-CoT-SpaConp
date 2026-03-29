@@ -267,7 +267,8 @@ class Bagel(PreTrainedModel):
             packed_ce_preds = self.language_model.lm_head(last_hidden_state[ce_loss_indexes])
             ce = F.cross_entropy(packed_ce_preds, packed_label_ids, reduction="none")
 
-        return dict(mse=mse, ce=ce, smoothap=smoothap_output, gen_smoothap=gen_smoothap_output)
+        return dict(mse=mse, ce=ce, smoothap=smoothap_output, gen_smoothap=gen_smoothap_output,
+                    _branching_state=last_hidden_state)
 
     # ------------------------------------------------------------------
     # SmoothAP helper

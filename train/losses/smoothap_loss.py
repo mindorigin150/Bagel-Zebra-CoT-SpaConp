@@ -77,10 +77,12 @@ class SmoothAPLoss:
         if smoothap_data is None:
             return None
 
-        desc_1 = smoothap_data['desc_1']    # (B, K, C)
-        desc_2 = smoothap_data['desc_2']    # (B, K, C)
-        pts3d_1 = smoothap_data['pts3d_1']  # (B, K, 3)
-        pts3d_2 = smoothap_data['pts3d_2']  # (B, K, 3)
+        # Force FP32 to avoid bf16 gradient underflow — data is small
+        # (B × K × C where K~3000, C~256) so the overhead is negligible.
+        desc_1 = smoothap_data['desc_1'].float()    # (B, K, C)
+        desc_2 = smoothap_data['desc_2'].float()    # (B, K, C)
+        pts3d_1 = smoothap_data['pts3d_1'].float()  # (B, K, 3)
+        pts3d_2 = smoothap_data['pts3d_2'].float()  # (B, K, 3)
 
         B, K, C = desc_1.shape
         chunk = self.chunk_size

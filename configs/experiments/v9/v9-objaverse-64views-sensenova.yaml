@@ -3,7 +3,8 @@ __base__: "v9-objaverse-64views-bagel.yaml"
 meta:
   description: >-
     v9-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain 3000 个 step , 后面再在此基础上继续 post train
-  tags: ["co3d", "v9", "objaverse-pretrain", "cond_gen", "gen_smoothap", "sensenova"]
+    这个版本是只有 mse loss 没有 gen_smoothap loss，只看 scaling 的效果
+  tags: ["co3d", "v9", "objaverse-pretrain", "sensenova", "scaling"]
 
 
 training:

@@ -45,6 +45,9 @@ training:
   eval_steps: 10
 
 loss:
+  mgda:
+    enabled: false
+    tasks: []
   cross_entropy:
     enabled: true
     weight: 1.0

@@ -34,3 +34,12 @@ def get_latest_ckpt(checkpoint_dir):
     step_dirs = sorted(step_dirs, key=lambda x: int(x))
     latest_step_dir = os.path.join(checkpoint_dir, step_dirs[-1])
     return latest_step_dir
+
+
+def param_grad_norm(model, name_substr: str) -> float:
+    """Compute total L2 grad norm for parameters whose name contains *name_substr*."""
+    total_sq = 0.0
+    for name, param in model.named_parameters():
+        if name_substr in name and param.grad is not None:
+            total_sq += param.grad.detach().float().norm().item() ** 2
+    return total_sq ** 0.5

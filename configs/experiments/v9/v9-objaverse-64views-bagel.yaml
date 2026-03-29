@@ -1,0 +1,42 @@
+__base__: "../../base.yaml"
+
+meta:
+  description: >-
+    v9-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain 3000 个 step , 后面再在此基础上继续 post train
+    这个版本是只有 mse loss 没有 gen_smoothap loss，只看 scaling 的效果
+  tags: ["co3d", "v9", "objaverse-pretrain", "bagel", "scaling"]
+
+data:
+  dataset_config_file: "./data/configs/v9-objaverse-64views.yaml"
+  expected_num_tokens: 81920
+  max_num_tokens: 90000
+  max_num_tokens_per_sample: 81920
+  prefer_buffer_before: 30000
+  val_split_ratio: 0.02
+
+training:
+  visual_und: false
+  warmup_steps: 100
+  total_steps: 3000
+  save_every: 500
+  auto_resume: true
+  resume_from: "/data2/models/BAGEL-7B-MoT"
+  checkpoint_dir: "results/checkpoints_v9-objaverse-64views-bagel"
+  wandb_name: "bagel_v9-objaverse-64views-bagel"
+  freeze_vit: true
+  lora_r: 16
+  lora_num_layers: 8
+  num_shard: 7
+  weight_decay: 0.01
+  eval_every: 100
+  eval_steps: 15
+
+loss:
+  mgda:
+    enabled: true
+    tasks: ["mse", "gen_smoothap", "cross_entropy"]
+  gen_smoothap:
+    enabled: false
+
+distributed:
+  num_gpus: 7

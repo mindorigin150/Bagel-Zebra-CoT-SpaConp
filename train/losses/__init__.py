@@ -38,6 +38,8 @@ def build_losses(loss_config: dict) -> list:
     """
     losses = []
     for name, params in loss_config.items():
+        if name == "mgda":             # MGDA config — not a loss, consumed by training loop
+            continue
         if not params.get("enabled", False):
             continue
         if name not in LOSS_REGISTRY:
@@ -69,12 +71,14 @@ def compute_total_loss(
     """
     total = torch.tensor(0.0, device=context["device"])
     log_dict: dict[str, torch.Tensor] = {}
+    grad_losses: dict[str, torch.Tensor] = {}
     for name, weight, loss_fn in losses:
         val = loss_fn.compute(loss_raw, context)
         if val is not None:
             log_dict[name] = val.detach()
+            grad_losses[name] = val          # retain grad for MGDA
             total = total + weight * val
-    return total, log_dict
+    return total, log_dict, grad_losses
 
 
 # ---------- Auto-import all loss modules ----------
