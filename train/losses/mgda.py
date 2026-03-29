@@ -94,10 +94,12 @@ def apply_mgda(
 
     # Per-task gradients at the branching point (cheap — does NOT
     # back-propagate through the LLM backbone).
+    # Must match the autocast context used during forward to avoid cuDNN errors.
     per_task_grads = []
-    for t_loss in task_losses:
-        g = torch.autograd.grad(t_loss, branching_state, retain_graph=True)[0]
-        per_task_grads.append(g.flatten().float())
+    with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
+        for t_loss in task_losses:
+            g = torch.autograd.grad(t_loss, branching_state, retain_graph=True)[0]
+            per_task_grads.append(g.flatten().float())
 
     alphas = mgda_solve(per_task_grads)
 
