@@ -66,48 +66,39 @@ def apply_mgda(
     branching_state: torch.Tensor,
     mgda_tasks: list,
     mgda_grads: dict = None,
-) -> tuple:
-    """Apply MGDA at *branching_state* for the specified tasks.
+) -> dict:
+    """Register backward hook on *branching_state* for MGDA reweighting.
 
-    Args:
-        grad_losses: ``{name: loss_scalar_with_grad}`` — third return value
-            of :func:`compute_total_loss`.
-        branching_state: Shared representation tensor (e.g. ``last_hidden_state``)
-            that all task branches originate from.
-        mgda_tasks: Task names to include in the MGDA optimisation.
-        mgda_grads: Pre-computed per-task gradient vectors at *branching_state*
-            (computed inside the model forward while FSDP params are still
-            materialised).  When provided, ``torch.autograd.grad`` is skipped.
+    Does NOT modify the loss — task heads keep their original gradients.
+    The hook replaces the gradient at *branching_state* with the MGDA-weighted
+    combination so only the shared backbone receives the Pareto-optimal
+    descent direction.
 
     Returns:
-        ``(total_loss, alphas_dict)`` where *alphas_dict* maps task names
-        to their MGDA weights (empty dict if fewer than 2 tasks are active).
+        ``alphas_dict`` mapping task names to MGDA weights (empty if < 2
+        tasks are active).
     """
     if mgda_grads is None:
         mgda_grads = {}
 
     task_names = []
-    task_losses = []
     per_task_grads = []
     for name in mgda_tasks:
         val = grad_losses.get(name)
         if val is not None and val.requires_grad and name in mgda_grads:
             task_names.append(name)
-            task_losses.append(val)
             per_task_grads.append(mgda_grads[name])
 
-    # Fewer than 2 active MGDA tasks → fall back to plain sum
-    if len(task_losses) < 2:
-        total = sum(v for v in grad_losses.values() if v.requires_grad)
-        return total, {}
+    if len(per_task_grads) < 2:
+        return {}
 
     alphas = mgda_solve(per_task_grads)
 
-    # Reweight MGDA tasks
-    loss = sum(a * l for a, l in zip(alphas, task_losses))
-    # Add back any losses NOT in MGDA (keep their original value)
-    for name, val in grad_losses.items():
-        if name not in task_names:
-            loss = loss + val
+    # MGDA-weighted gradient at the branching point
+    mgda_grad = sum(a * g for a, g in zip(alphas, per_task_grads))
+    mgda_grad = mgda_grad.reshape(branching_state.shape).to(branching_state.dtype)
 
-    return loss, dict(zip(task_names, alphas))
+    # Hook: replace branching_state gradient so backbone sees MGDA direction
+    branching_state.register_hook(lambda grad: mgda_grad)
+
+    return dict(zip(task_names, alphas))

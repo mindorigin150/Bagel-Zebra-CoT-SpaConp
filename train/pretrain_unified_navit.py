@@ -872,12 +872,13 @@ def main():
 
         loss, loss_log, grad_losses = compute_total_loss(active_losses, loss_dict, loss_context)
 
-        # --- MGDA: dynamically reweight losses at the branching point ---
+        # --- MGDA: register hook on branching_state for Pareto-optimal backbone gradient ---
+        # loss is NOT modified — task heads keep original gradients.
         branching_state = loss_dict.pop("_branching_state", None)
         mgda_grads = loss_dict.pop("_mgda_grads", {})
         mgda_alphas = {}
         if use_mgda and branching_state is not None and branching_state.requires_grad:
-            loss, mgda_alphas = apply_mgda(grad_losses, branching_state, mgda_tasks, mgda_grads=mgda_grads)
+            mgda_alphas = apply_mgda(grad_losses, branching_state, mgda_tasks, mgda_grads=mgda_grads)
 
         # Update loss_dict for downstream logging
         loss_dict = {}
