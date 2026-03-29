@@ -795,6 +795,11 @@ def main():
         with open(f"/tmp/rank_{_rank}_status.txt", "w") as _f:
             _f.write(f"step={step} stage={stage} gpu_mem={mem}MB {extra}\n")
 
+    # Pre-parse MGDA config so it's available for the first forward pass.
+    _pre_loss_cfg_str = os.environ.get("LOSS_CONFIG", "{}")
+    _pre_mgda_cfg = _json.loads(_pre_loss_cfg_str).get("mgda", {}) if _pre_loss_cfg_str else {}
+    _mgda_tasks_for_fwd = _pre_mgda_cfg.get("tasks", []) if _pre_mgda_cfg.get("enabled", False) else []
+
     # train loop
     best_val_loss = float("inf")
     start_time = time()
@@ -819,6 +824,7 @@ def main():
                 **data,
                 smoothap_pairs=smoothap_pairs,
                 gen_smoothap_pairs=gen_smoothap_pairs,
+                mgda_tasks=_mgda_tasks_for_fwd,
             )
 
         _update_status(curr_step, "loss_compute")
@@ -868,9 +874,10 @@ def main():
 
         # --- MGDA: dynamically reweight losses at the branching point ---
         branching_state = loss_dict.pop("_branching_state", None)
+        mgda_grads = loss_dict.pop("_mgda_grads", {})
         mgda_alphas = {}
         if use_mgda and branching_state is not None and branching_state.requires_grad:
-            loss, mgda_alphas = apply_mgda(grad_losses, branching_state, mgda_tasks, fsdp_model=fsdp_model)
+            loss, mgda_alphas = apply_mgda(grad_losses, branching_state, mgda_tasks, mgda_grads=mgda_grads)
 
         # Update loss_dict for downstream logging
         loss_dict = {}

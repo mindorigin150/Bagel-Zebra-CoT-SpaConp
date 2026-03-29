@@ -139,6 +139,8 @@ class Bagel(PreTrainedModel):
         smoothap_pairs: Optional[List[dict]] = None,
         # for generation-side SmoothAP
         gen_smoothap_pairs: Optional[List[dict]] = None,
+        # MGDA: pre-compute per-task gradients while FSDP params are alive
+        mgda_tasks: Optional[List[str]] = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -267,8 +269,44 @@ class Bagel(PreTrainedModel):
             packed_ce_preds = self.language_model.lm_head(last_hidden_state[ce_loss_indexes])
             ce = F.cross_entropy(packed_ce_preds, packed_label_ids, reduction="none")
 
+        # === Pre-compute MGDA per-task gradients while FSDP params are live ===
+        # FSDP frees parameter data after forward returns, so autograd.grad
+        # through task heads (lm_head, llm2vae, gen_refine_conv) must run here.
+        # We use a detached branching leaf so the backward stays within the
+        # task heads and never enters the backbone.
+        _mgda_grads = {}
+        if mgda_tasks and last_hidden_state.requires_grad:
+            mgda_bs = last_hidden_state.detach().requires_grad_(True)
+            with torch.backends.cudnn.flags(enabled=False), \
+                 torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
+
+                if "cross_entropy" in mgda_tasks and ce_loss_indexes is not None:
+                    _preds = self.language_model.lm_head(mgda_bs[ce_loss_indexes])
+                    _loss = F.cross_entropy(_preds, packed_label_ids, reduction="none")
+                    g = torch.autograd.grad(_loss.sum(), mgda_bs)[0]
+                    _mgda_grads["cross_entropy"] = g.flatten().float()
+
+                if "mse" in mgda_tasks and mse is not None:
+                    _preds = self.llm2vae(mgda_bs[mse_loss_indexes])
+                    _tgt = (noise - packed_latent_clean).detach()
+                    _loss = (_preds - _tgt[has_mse]) ** 2
+                    g = torch.autograd.grad(_loss.sum(), mgda_bs)[0]
+                    _mgda_grads["mse"] = g.flatten().float()
+
+                if "gen_smoothap" in mgda_tasks and gen_smoothap_output is not None:
+                    _gen = self._compute_gen_smoothap(
+                        mgda_bs, packed_vae_token_indexes,
+                        patchified_vae_latent_shapes, gen_smoothap_pairs,
+                    )
+                    # Proxy: descriptor energy captures gradient direction
+                    # through gen_refine_conv without needing the full
+                    # SmoothAP ranking (which lives in the loss class).
+                    _proxy = _gen['desc_1'].pow(2).sum() + _gen['desc_2'].pow(2).sum()
+                    g = torch.autograd.grad(_proxy, mgda_bs)[0]
+                    _mgda_grads["gen_smoothap"] = g.flatten().float()
+
         return dict(mse=mse, ce=ce, smoothap=smoothap_output, gen_smoothap=gen_smoothap_output,
-                    _branching_state=last_hidden_state)
+                    _branching_state=last_hidden_state, _mgda_grads=_mgda_grads)
 
     # ------------------------------------------------------------------
     # SmoothAP helper

@@ -8,8 +8,6 @@ where G is the Gram matrix of task gradients and Δ_K is the K-simplex.
 Uses the Frank-Wolfe algorithm which only needs K*(K+1)/2 dot-products.
 """
 
-from contextlib import nullcontext
-
 import torch
 
 
@@ -67,7 +65,7 @@ def apply_mgda(
     grad_losses: dict,
     branching_state: torch.Tensor,
     mgda_tasks: list,
-    fsdp_model=None,
+    mgda_grads: dict = None,
 ) -> tuple:
     """Apply MGDA at *branching_state* for the specified tasks.
 
@@ -77,47 +75,31 @@ def apply_mgda(
         branching_state: Shared representation tensor (e.g. ``last_hidden_state``)
             that all task branches originate from.
         mgda_tasks: Task names to include in the MGDA optimisation.
+        mgda_grads: Pre-computed per-task gradient vectors at *branching_state*
+            (computed inside the model forward while FSDP params are still
+            materialised).  When provided, ``torch.autograd.grad`` is skipped.
 
     Returns:
         ``(total_loss, alphas_dict)`` where *alphas_dict* maps task names
         to their MGDA weights (empty dict if fewer than 2 tasks are active).
     """
+    if mgda_grads is None:
+        mgda_grads = {}
+
     task_names = []
     task_losses = []
+    per_task_grads = []
     for name in mgda_tasks:
         val = grad_losses.get(name)
-        if val is not None and val.requires_grad:
+        if val is not None and val.requires_grad and name in mgda_grads:
             task_names.append(name)
             task_losses.append(val)
+            per_task_grads.append(mgda_grads[name])
 
     # Fewer than 2 active MGDA tasks → fall back to plain sum
     if len(task_losses) < 2:
         total = sum(v for v in grad_losses.values() if v.requires_grad)
         return total, {}
-
-    # Per-task gradients at the branching point (cheap — does NOT
-    # back-propagate through the LLM backbone).
-    # Disable cuDNN during backward: gen_refine_conv contains Conv2d layers
-    # whose cuDNN backward kernels fail under autograd.grad + retain_graph.
-    #
-    # FSDP frees parameter data after forward.  The backward path here goes
-    # through task heads (lm_head, llm2vae, gen_refine_conv) whose params
-    # live in the root FSDP flat-param.  Re-materialise them temporarily
-    # with summon_full_params (recurse=False keeps cost low — only root
-    # params, not the backbone decoder layers).
-    if fsdp_model is not None:
-        from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
-        unshard_ctx = FSDP.summon_full_params(fsdp_model, recurse=False, writeback=False)
-    else:
-        unshard_ctx = nullcontext()
-
-    per_task_grads = []
-    with unshard_ctx, \
-         torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16), \
-         torch.backends.cudnn.flags(enabled=False):
-        for t_loss in task_losses:
-            g = torch.autograd.grad(t_loss, branching_state, retain_graph=True)[0]
-            per_task_grads.append(g.flatten().float())
 
     alphas = mgda_solve(per_task_grads)
 
