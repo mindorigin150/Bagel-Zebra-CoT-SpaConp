@@ -94,9 +94,11 @@ def apply_mgda(
 
     # Per-task gradients at the branching point (cheap — does NOT
     # back-propagate through the LLM backbone).
-    # Must match the autocast context used during forward to avoid cuDNN errors.
+    # Disable cuDNN during backward: gen_refine_conv contains Conv2d layers
+    # whose cuDNN backward kernels fail under autograd.grad + retain_graph.
     per_task_grads = []
-    with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
+    with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16), \
+         torch.backends.cudnn.flags(enabled=False):
         for t_loss in task_losses:
             g = torch.autograd.grad(t_loss, branching_state, retain_graph=True)[0]
             per_task_grads.append(g.flatten().float())
