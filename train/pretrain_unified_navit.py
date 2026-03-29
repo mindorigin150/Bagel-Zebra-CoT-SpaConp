@@ -870,7 +870,7 @@ def main():
         branching_state = loss_dict.pop("_branching_state", None)
         mgda_alphas = {}
         if use_mgda and branching_state is not None and branching_state.requires_grad:
-            loss, mgda_alphas = apply_mgda(grad_losses, branching_state, mgda_tasks)
+            loss, mgda_alphas = apply_mgda(grad_losses, branching_state, mgda_tasks, fsdp_model=fsdp_model)
 
         # Update loss_dict for downstream logging
         loss_dict = {}
