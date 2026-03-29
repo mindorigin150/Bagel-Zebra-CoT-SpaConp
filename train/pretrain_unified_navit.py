@@ -952,6 +952,8 @@ def main():
                 logger.info(f"(step={curr_step:07d}) Val: {val_log}")
                 wandb.log(val_log, step=curr_step)
 
+            torch.cuda.empty_cache()  # Free validation memory before potential checkpoint save
+
             # Save best checkpoint
             if training_args.save_best_eval and val_total_loss < best_val_loss:
                 best_val_loss = val_total_loss
