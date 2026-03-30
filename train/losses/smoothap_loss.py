@@ -46,6 +46,7 @@ class SmoothAPLoss:
     def __init__(self, temperature: float = 0.01, pos_thresh: float = 5e-3,
                  neg_thresh: float = 0.1, chunk_size: int = 256,
                  max_pos_per_chunk: int = 128, max_neg_per_pos: int = 0,
+                 hard_neg_mining: bool = False,
                  temp_schedule=None, temp_start=None, temp_end=None,
                  temp_steps=None,
                  **kwargs):
@@ -59,6 +60,7 @@ class SmoothAPLoss:
         self.chunk_size = chunk_size
         self.max_pos_per_chunk = max_pos_per_chunk
         self.max_neg_per_pos = max_neg_per_pos  # 0 = use all negatives
+        self.hard_neg_mining = hard_neg_mining
 
     def _get_temperature(self, context):
         """Return current temperature, optionally annealed by schedule."""
@@ -127,11 +129,18 @@ class SmoothAPLoss:
             if self.max_neg_per_pos > 0:
                 n_neg_cols = neg_mask.shape[1]
                 if n_neg_cols > self.max_neg_per_pos:
-                    # Pick a random subset of columns (shared across all
-                    # positives in this chunk for efficiency).
-                    col_perm = torch.randperm(n_neg_cols, device=neg_mask.device)[:self.max_neg_per_pos]
-                    sim_rows = sim_rows[:, col_perm]
-                    neg_mask = neg_mask[:, col_perm]
+                    if self.hard_neg_mining:
+                        # Per-positive top-K hardest negatives (highest similarity)
+                        sim_neg = sim_rows.masked_fill(~neg_mask, float('-inf'))
+                        _, topk_idx = sim_neg.topk(self.max_neg_per_pos, dim=-1)
+                        sim_rows = sim_rows.gather(-1, topk_idx)
+                        neg_mask = neg_mask.gather(-1, topk_idx)
+                    else:
+                        # Random subset of columns (shared across all
+                        # positives in this chunk for efficiency).
+                        col_perm = torch.randperm(n_neg_cols, device=neg_mask.device)[:self.max_neg_per_pos]
+                        sim_rows = sim_rows[:, col_perm]
+                        neg_mask = neg_mask[:, col_perm]
 
             # Direction 1  (reference finetune.py L206-L209)
             rpos = _sigmoid(pos_sim - 1., temp=temp) + 1
