@@ -6,30 +6,9 @@ meta:
     这个版本有 gen_smoothap loss
   tags: ["co3d", "v9", "objaverse-pretrain", "gen_smoothap", "bagel"]
 
-data:
-  dataset_config_file: "./data/configs/v9-objaverse-64views.yaml"
-  expected_num_tokens: 81920
-  max_num_tokens: 90000
-  max_num_tokens_per_sample: 81920
-  prefer_buffer_before: 30000
-  val_split_ratio: 0.02
-
 training:
-  visual_und: false
-  warmup_steps: 100
-  total_steps: 3000
-  save_every: 500
-  auto_resume: true
-  resume_from: "/data2/models/BAGEL-7B-MoT"
-  checkpoint_dir: "results/checkpoints_v9-objaverse-64views-bagel"
-  wandb_name: "bagel_v9-objaverse-64views-bagel"
-  freeze_vit: true
-  lora_r: 16
-  lora_num_layers: 8
-  num_shard: 7
-  weight_decay: 0.01
-  eval_every: 100
-  eval_steps: 15
+  checkpoint_dir: "results/checkpoints_v9.1-objaverse-64views-bagel"
+  wandb_name: "bagel_v9.1-objaverse-64views-bagel"
 
 loss:
   mgda:
@@ -48,5 +27,3 @@ loss:
     max_pos_per_chunk: 128
     max_neg_per_pos: 500
 
-distributed:
-  num_gpus: 7
