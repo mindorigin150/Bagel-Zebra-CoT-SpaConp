@@ -283,14 +283,14 @@ class Bagel(PreTrainedModel):
                 if "cross_entropy" in mgda_tasks and ce_loss_indexes is not None:
                     _preds = self.language_model.lm_head(mgda_bs[ce_loss_indexes])
                     _loss = F.cross_entropy(_preds, packed_label_ids, reduction="none")
-                    g = torch.autograd.grad(_loss.sum(), mgda_bs)[0]
+                    g = torch.autograd.grad(_loss.mean(), mgda_bs)[0]
                     _mgda_grads["cross_entropy"] = g.flatten().float()
 
                 if "mse" in mgda_tasks and mse is not None:
                     _preds = self.llm2vae(mgda_bs[mse_loss_indexes])
                     _tgt = (noise - packed_latent_clean).detach()
                     _loss = (_preds - _tgt[has_mse]) ** 2
-                    g = torch.autograd.grad(_loss.sum(), mgda_bs)[0]
+                    g = torch.autograd.grad(_loss.mean(), mgda_bs)[0]
                     _mgda_grads["mse"] = g.flatten().float()
 
                 if "gen_smoothap" in mgda_tasks and gen_smoothap_output is not None:
@@ -301,7 +301,7 @@ class Bagel(PreTrainedModel):
                     # Proxy: descriptor energy captures gradient direction
                     # through gen_refine_conv without needing the full
                     # SmoothAP ranking (which lives in the loss class).
-                    _proxy = _gen['desc_1'].pow(2).sum() + _gen['desc_2'].pow(2).sum()
+                    _proxy = _gen['desc_1'].pow(2).mean() + _gen['desc_2'].pow(2).mean()
                     g = torch.autograd.grad(_proxy, mgda_bs)[0]
                     _mgda_grads["gen_smoothap"] = g.flatten().float()
 
