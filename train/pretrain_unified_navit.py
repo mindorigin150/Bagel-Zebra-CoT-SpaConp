@@ -911,6 +911,10 @@ def main():
         loss.backward()
         _update_status(curr_step, "optimizer")
         total_norm = fsdp_model.clip_grad_norm_(training_args.max_grad_norm)
+        # Capture per-module grad norms before optimizer.step() frees FSDP grad buffers
+        _gn_gen_refine = param_grad_norm(fsdp_model, "gen_refine_conv")
+        _gn_llm2vae = param_grad_norm(fsdp_model, "llm2vae")
+        _gn_lm_head = param_grad_norm(fsdp_model, "lm_head")
         optimizer.step()
         scheduler.step()
         if ema_model is not None:
@@ -942,12 +946,12 @@ def main():
             wandb_log['total_norm'] = total_norm.item()
             wandb_log['total_samples'] = total_samples.item()
 
-            # Per-task gradient norm monitoring
-            wandb_log['grad_norm/gen_refine_conv'] = param_grad_norm(fsdp_model, "gen_refine_conv")
-            wandb_log['grad_norm/llm2vae'] = param_grad_norm(fsdp_model, "llm2vae")
-            wandb_log['grad_norm/lm_head'] = param_grad_norm(fsdp_model, "lm_head")
-            message += f"grad_norm/gen_refine_conv: {wandb_log['grad_norm/gen_refine_conv']:.4f}, "
-            message += f"grad_norm/llm2vae: {wandb_log['grad_norm/llm2vae']:.4f}, "
+            # Per-task gradient norm monitoring (captured before optimizer.step)
+            wandb_log['grad_norm/gen_refine_conv'] = _gn_gen_refine
+            wandb_log['grad_norm/llm2vae'] = _gn_llm2vae
+            wandb_log['grad_norm/lm_head'] = _gn_lm_head
+            message += f"grad_norm/gen_refine_conv: {_gn_gen_refine:.4f}, "
+            message += f"grad_norm/llm2vae: {_gn_llm2vae:.4f}, "
 
             # Similarity stats logging
             for name, weight, loss_fn in active_losses:
