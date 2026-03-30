@@ -92,6 +92,10 @@ class SmoothAPLoss:
         temp = self._get_temperature(context)
 
         all_ap = []
+        all_pos_sim_sum = 0.0
+        all_pos_count = 0
+        all_neg_sim_sum = 0.0
+        all_neg_count = 0
 
         for start in range(0, K, chunk):
             end = min(start + chunk, K)
@@ -161,7 +165,19 @@ class SmoothAPLoss:
             ap = (ap1 + ap2) / 2
             all_ap.append(ap)
 
+            # Collect similarity stats for monitoring
+            all_pos_sim_sum += pos_sim.detach().sum().item()
+            all_pos_count += pos_sim.shape[0]
+            all_neg_sim_sum += (sim_rows.detach() * neg_mask.float()).sum().item()
+            all_neg_count += neg_mask.sum().item()
+
             del pos_sim, sim_rows, dist_rows, neg_mask
+
+        if all_pos_count > 0:
+            self._sim_stats = {
+                'pos_sim': all_pos_sim_sum / all_pos_count,
+                'neg_sim': all_neg_sim_sum / max(all_neg_count, 1),
+            }
 
         if len(all_ap) == 0:
             return torch.tensor(0.0, device=desc_1.device, requires_grad=True)

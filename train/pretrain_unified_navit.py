@@ -935,7 +935,6 @@ def main():
                 message += f"Train Loss {key}: {avg_loss:.4f}, "
                 wandb_log[key] = avg_loss
             message += f"Train Steps/Sec: {steps_per_sec:.2f}, "
-            logger.info(message)
 
             wandb_log['lr'] = optimizer.param_groups[0]['lr']
             wandb_log['total_mse_tokens'] = total_mse_tokens.item()
@@ -947,6 +946,17 @@ def main():
             wandb_log['grad_norm/gen_refine_conv'] = param_grad_norm(fsdp_model, "gen_refine_conv")
             wandb_log['grad_norm/llm2vae'] = param_grad_norm(fsdp_model, "llm2vae")
             wandb_log['grad_norm/lm_head'] = param_grad_norm(fsdp_model, "lm_head")
+            message += f"grad_norm/gen_refine_conv: {wandb_log['grad_norm/gen_refine_conv']:.4f}, "
+            message += f"grad_norm/llm2vae: {wandb_log['grad_norm/llm2vae']:.4f}, "
+
+            # Similarity stats logging
+            for name, weight, loss_fn in active_losses:
+                if hasattr(loss_fn, '_sim_stats'):
+                    for k, v in loss_fn._sim_stats.items():
+                        wandb_log[f'{name}/{k}'] = v
+                        message += f"{name}/{k}: {v:.4f}, "
+
+            logger.info(message)
 
             # MGDA alpha logging
             for name, alpha in mgda_alphas.items():
