@@ -232,6 +232,7 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         poses_path="data/obj_poses.npy",
         obj_list_path="data/10k.txt",
         pose_sampling="reject",
+        tar_dir=None,
         **kwargs,
     ):
         DistributedIterableDataset.__init__(
@@ -293,6 +294,12 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         # Root data directory
         self.data_dir = data_dir_list[0] if isinstance(data_dir_list, list) else data_dir_list
 
+        # Tar-based reading (optional, shared instance to avoid COW duplication)
+        self.tar_reader = None
+        if tar_dir is not None:
+            from .objaverse_tar_reader import TarImageReader
+            self.tar_reader = TarImageReader.get_shared(tar_dir)
+
         self.data_paths = list(range(len(self.obj_names)))
         self.set_epoch()
 
@@ -301,6 +308,13 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
     # ------------------------------------------------------------------
     def _load_view(self, obj_name, pose_idx):
         """Return (PIL image, kp2d, kp3d) for one view, or None on failure."""
+        if self.tar_reader is not None:
+            from .objaverse_tar_reader import load_view_from_tar
+            return load_view_from_tar(
+                self.tar_reader, obj_name, pose_idx,
+                self.poses, self.intrinsic, self.num_keypoints,
+            )
+
         rgb_path = os.path.join(self.data_dir, obj_name, f"color_{pose_idx:06d}.png")
         depth_path = os.path.join(self.data_dir, obj_name, f"depth_{pose_idx:06d}.png")
         mask_path = os.path.join(self.data_dir, obj_name, f"mask_{pose_idx:06d}.png")
@@ -530,6 +544,14 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
     # ------------------------------------------------------------------
     def __iter__(self):
         data_paths_per_worker, worker_id = self.get_data_paths_per_worker()
+
+        # Sort objects by tar file for sequential I/O (fewer file handle misses)
+        if self.tar_reader is not None:
+            data_paths_per_worker = sorted(
+                data_paths_per_worker,
+                key=lambda idx: self.tar_reader.get_tar_index(self.obj_names[idx]),
+            )
+
         if self.data_status is not None:
             row_start_id = self.data_status[worker_id] + 1
         else:

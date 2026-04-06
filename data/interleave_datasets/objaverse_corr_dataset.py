@@ -71,6 +71,7 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
         poses_path="data/obj_poses.npy",
         obj_list_path="data/10k.txt",
         pose_sampling="reject",
+        tar_dir=None,
         **kwargs,
     ):
         DistributedIterableDataset.__init__(
@@ -121,6 +122,12 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
         # Root data directory
         self.data_dir = data_dir_list[0] if isinstance(data_dir_list, list) else data_dir_list
 
+        # Tar-based reading (optional, shared instance to avoid COW duplication)
+        self.tar_reader = None
+        if tar_dir is not None:
+            from .objaverse_tar_reader import TarImageReader
+            self.tar_reader = TarImageReader.get_shared(tar_dir)
+
         # Build a flat list of (obj_name_index, ) so DistributedIterableDataset
         # can shard by object.
         self.data_paths = list(range(len(self.obj_names)))
@@ -135,6 +142,13 @@ class ObjaverseCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIt
         Returns ``None`` when the image file is missing or the mask has no
         foreground pixels (rendering failure / fully transparent view).
         """
+        if self.tar_reader is not None:
+            from .objaverse_tar_reader import load_view_from_tar
+            return load_view_from_tar(
+                self.tar_reader, obj_name, pose_idx,
+                self.poses, self.intrinsic, self.num_keypoints,
+            )
+
         rgb_path = os.path.join(self.data_dir, obj_name, f"color_{pose_idx:06d}.png")
         depth_path = os.path.join(self.data_dir, obj_name, f"depth_{pose_idx:06d}.png")
         mask_path = os.path.join(self.data_dir, obj_name, f"mask_{pose_idx:06d}.png")

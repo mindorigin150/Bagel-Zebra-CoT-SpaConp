@@ -7,7 +7,7 @@ meta:
   tags: []
 
 model:
-  model_path: "/data2/models/BAGEL-7B-MoT"
+  model_path: "/scratch/by2593/models/BAGEL-7B-MoT"
   layer_module: "Qwen2MoTDecoderLayer"
   max_latent_size: 64
   # vit / vae / dropout — keep dataclass defaults unless explicitly overridden

@@ -18,9 +18,9 @@ training:
   visual_und: false
   warmup_steps: 100
   total_steps: 3000
-  save_every: 500
+  save_every: 200
   auto_resume: true
-  resume_from: "/data2/models/BAGEL-7B-MoT"
+  resume_from: "/scratch/by2593/models/BAGEL-7B-MoT"
   checkpoint_dir: "results/checkpoints_v9-objaverse-64views-bagel"
   wandb_name: "bagel_v9-objaverse-64views-bagel"
   freeze_vit: true
