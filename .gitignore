@@ -15,3 +15,5 @@ zebra-cot.tar.gz
 reasoning_output*
 datasets
 scripts/vis/output
+logs
+.claude
