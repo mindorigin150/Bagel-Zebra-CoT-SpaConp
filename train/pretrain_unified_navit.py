@@ -480,13 +480,6 @@ def main():
     device = dist.get_rank() % torch.cuda.device_count()
     torch.cuda.set_device(device)
 
-    # === GPU memory pre-allocation to prevent queue-jumping ===
-    _free_mem, _total_mem = torch.cuda.mem_get_info(device)
-    _reserve_bytes = int(_free_mem * 0.92)
-    _gpu_placeholder = torch.empty(_reserve_bytes, dtype=torch.uint8, device=device)
-    if dist.get_rank() == 0:
-        print(f"[GPU Guard] Reserved {_reserve_bytes / 1024**3:.1f} GB on each GPU")
-
     parser = HfArgumentParser((ModelArguments, DataArguments, TrainingArguments))
     model_args, data_args, training_args = parser.parse_args_into_dataclasses()
 
@@ -536,12 +529,6 @@ def main():
     # Set seed:
     seed = training_args.global_seed * dist.get_world_size() + dist.get_rank()
     set_seed(seed)
-
-    # Release placeholder — memory stays in PyTorch's caching allocator,
-    # inaccessible to other processes. DO NOT call torch.cuda.empty_cache().
-    del _gpu_placeholder
-    if dist.get_rank() == 0:
-        print("[GPU Guard] Released placeholder, memory retained in PyTorch cache")
 
     # Setup model:
     if training_args.finetune_from_hf:
