@@ -50,7 +50,16 @@ class _GenSmoothAPMixin:
         For track_images (task4), paths have an extra subdirectory level:
         'data/raw_images_v5/apple/12_104_640/track_images/5/frame000060_source.jpg'
           -> need 3 dirname levels instead of 2
+
+        In tar mode, returns tar-relative path (e.g. 'apple/12_104_640').
         """
+        if getattr(self, 'tar_reader', None):
+            # tar mode: convert to tar member prefix
+            tar_path = self._to_tar_path(image_path)  # 'apple/.../images/frame.jpg'
+            if '/track_images/' in tar_path:
+                return os.path.dirname(os.path.dirname(os.path.dirname(tar_path)))
+            return os.path.dirname(os.path.dirname(tar_path))
+
         full = os.path.join(self.image_prefix_dir, image_path)
         if '/track_images/' in image_path:
             return os.path.dirname(os.path.dirname(os.path.dirname(full)))
@@ -70,8 +79,15 @@ class _GenSmoothAPMixin:
     def _load_camera_data(self, sequence_dir):
         """Load and cache camera_poses.npz for a sequence."""
         if sequence_dir not in self._camera_cache:
-            npz_path = os.path.join(sequence_dir, 'camera_poses.npz')
-            npz = np.load(npz_path, allow_pickle=True)
+            if getattr(self, 'tar_reader', None):
+                member = sequence_dir.rstrip('/') + '/camera_poses.npz'
+                data = self.tar_reader.read_bytes(member)
+                if data is None:
+                    return None
+                npz = np.load(io.BytesIO(data), allow_pickle=True)
+            else:
+                npz_path = os.path.join(sequence_dir, 'camera_poses.npz')
+                npz = np.load(npz_path, allow_pickle=True)
             fname_to_idx = {str(f): i for i, f in enumerate(npz['filenames'])}
             self._camera_cache[sequence_dir] = (
                 npz['extrinsics'],   # (N, 3, 4)
@@ -109,28 +125,53 @@ class _GenSmoothAPMixin:
         seq_dir = self._get_data_sequence_dir(image_path)
         frame_stem = os.path.splitext(self._normalize_frame_name(os.path.basename(image_path)))[0]
 
-        depth_path = os.path.join(seq_dir, 'depth', frame_stem + '.png')
-        # CO3D masks can be .jpg or .png — try .jpg first
-        mask_path = os.path.join(seq_dir, 'masks', frame_stem + '.jpg')
-        if not os.path.isfile(mask_path):
-            mask_path = os.path.join(seq_dir, 'masks', frame_stem + '.png')
+        tar = getattr(self, 'tar_reader', None)
 
-        if not os.path.isfile(depth_path):
-            return None
+        if tar and not '/track_images/' in image_path:
+            # Tar mode (only for raw_images_v5, not original/ fallback)
+            depth_member = f"{seq_dir}/depth/{frame_stem}.png"
+            if not tar.exists(depth_member):
+                return None
+            try:
+                depth_data = tar.read_bytes(depth_member)
+                depth = np.array(Image.open(io.BytesIO(depth_data))).astype(np.float32) / 1000.0
+            except Exception:
+                return None
 
-        try:
-            depth = np.array(Image.open(depth_path)).astype(np.float32) / 1000.0
-        except Exception:
-            return None
+            intrinsic = self._scale_intrinsics(intrinsic, depth.shape)
 
-        # Scale intrinsics from DA3 process_res to actual depth resolution
-        intrinsic = self._scale_intrinsics(intrinsic, depth.shape)
-
-        if os.path.isfile(mask_path):
-            mask = np.array(Image.open(mask_path).convert('L'))
-            fg = mask > 0
+            # Try mask: .jpg then .png
+            mask_member = f"{seq_dir}/masks/{frame_stem}.jpg"
+            if not tar.exists(mask_member):
+                mask_member = f"{seq_dir}/masks/{frame_stem}.png"
+            if tar.exists(mask_member):
+                mask_data = tar.read_bytes(mask_member)
+                mask = np.array(Image.open(io.BytesIO(mask_data)).convert('L'))
+                fg = mask > 0
+            else:
+                fg = depth > 0
         else:
-            fg = depth > 0
+            # Filesystem mode (or original/ fallback for track_images)
+            depth_path = os.path.join(seq_dir, 'depth', frame_stem + '.png')
+            mask_path = os.path.join(seq_dir, 'masks', frame_stem + '.jpg')
+            if not os.path.isfile(mask_path):
+                mask_path = os.path.join(seq_dir, 'masks', frame_stem + '.png')
+
+            if not os.path.isfile(depth_path):
+                return None
+
+            try:
+                depth = np.array(Image.open(depth_path)).astype(np.float32) / 1000.0
+            except Exception:
+                return None
+
+            intrinsic = self._scale_intrinsics(intrinsic, depth.shape)
+
+            if os.path.isfile(mask_path):
+                mask = np.array(Image.open(mask_path).convert('L'))
+                fg = mask > 0
+            else:
+                fg = depth > 0
 
         kp2d = np.stack(np.where(fg), -1)[:, ::-1].copy()  # (N, 2) as (x, y)
         if len(kp2d) == 0:
@@ -184,23 +225,24 @@ class _GenSmoothAPMixin:
 
 class ThinkTraceJSONLIterableDataset(_GenSmoothAPMixin, InterleavedBaseIterableDataset, DistributedIterableDataset):
     def __init__(
-        self, 
-        dataset_name, 
-        transform, 
-        tokenizer, 
+        self,
+        dataset_name,
+        transform,
+        tokenizer,
         vit_transform,
-        jsonl_path_list, 
-        data_dir_list, 
+        jsonl_path_list,
+        data_dir_list,
         num_used_data,
-        local_rank=0, 
-        world_size=1, 
-        num_workers=8, 
+        local_rank=0,
+        world_size=1,
+        num_workers=8,
         data_status=None,
-        shuffle_lines=True, 
+        shuffle_lines=True,
         shuffle_seed=0,
         image_prefix_dir=None,
         enable_gen_smoothap=False,
         num_keypoints=3000,
+        tar_dir=None,
     ):
         """
         Dataset for think-trace style JSONL files with interleaved text and images.
@@ -216,6 +258,7 @@ class ThinkTraceJSONLIterableDataset(_GenSmoothAPMixin, InterleavedBaseIterableD
             image_prefix_dir: Absolute path to prepend to relative image paths
             enable_gen_smoothap: Enable gen_smoothap_data output for VAE images
             num_keypoints: Number of keypoints to sample per image for gen_smoothap
+            tar_dir: Optional directory containing per-category .tar files for tar-based reading
             Other args: Standard distributed dataset args
         """
         DistributedIterableDataset.__init__(self, dataset_name, local_rank, world_size, num_workers)
@@ -225,6 +268,13 @@ class ThinkTraceJSONLIterableDataset(_GenSmoothAPMixin, InterleavedBaseIterableD
         self.data_status = data_status
         self.image_prefix_dir = image_prefix_dir or ""
         self._init_gen_smoothap(enable_gen_smoothap, num_keypoints)
+
+        # Tar-based image reading
+        if tar_dir:
+            from .co3d_tar_reader import CO3DTarReader
+            self.tar_reader = CO3DTarReader.get_shared(tar_dir)
+        else:
+            self.tar_reader = None
         
         self.start_of_image = tokenizer.convert_tokens_to_ids('<|vision_start|>')
         self.end_of_image = tokenizer.convert_tokens_to_ids('<|vision_end|>')
@@ -278,18 +328,34 @@ class ThinkTraceJSONLIterableDataset(_GenSmoothAPMixin, InterleavedBaseIterableD
         pattern = r'THOUGHT\s*\d+:\s*'
         return re.sub(pattern, '', text)
 
+    def _to_tar_path(self, image_path):
+        """Convert JSONL relative path to tar member path.
+
+        'data/raw_images_v5/apple/...' -> 'apple/...'
+        """
+        parts = image_path.split('/', 2)
+        return parts[2] if len(parts) > 2 else image_path
+
     def load_image_safely(self, data_item, image_key):
         """Load image with null checking and path resolution"""
         if image_key not in data_item or data_item[image_key] is None:
             return None
-        
+
         image_path = data_item[image_key]
-        full_path = os.path.join(self.image_prefix_dir, image_path)
-        
+
         try:
-            return pil_img2rgb(Image.open(full_path))
+            if self.tar_reader:
+                tar_path = self._to_tar_path(image_path)
+                img = self.tar_reader.open_image(tar_path)
+                if img is None:
+                    print(f"Image not found in tar: {tar_path}")
+                    return None
+                return pil_img2rgb(img)
+            else:
+                full_path = os.path.join(self.image_prefix_dir, image_path)
+                return pil_img2rgb(Image.open(full_path))
         except Exception as e:
-            print(f"Failed to load image {full_path}: {e}")
+            print(f"Failed to load image {image_path}: {e}")
             return None
 
     def parse_row(self, json_line):
