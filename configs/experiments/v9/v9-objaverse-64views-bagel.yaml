@@ -18,7 +18,7 @@ training:
   visual_und: false
   warmup_steps: 100
   total_steps: 3000
-  save_every: 200
+  save_every: 300
   auto_resume: true
   resume_from: "/scratch/by2593/models/BAGEL-7B-MoT"
   checkpoint_dir: "results/checkpoints_v9-objaverse-64views-bagel"
@@ -28,7 +28,7 @@ training:
   lora_num_layers: 8
   num_shard: 7
   weight_decay: 0.01
-  eval_every: 100
+  eval_every: 150
   eval_steps: 15
 
 loss:
