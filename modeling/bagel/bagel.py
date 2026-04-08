@@ -139,8 +139,8 @@ class Bagel(PreTrainedModel):
         smoothap_pairs: Optional[List[dict]] = None,
         # for generation-side SmoothAP
         gen_smoothap_pairs: Optional[List[dict]] = None,
-        # MGDA: pre-compute per-task gradients while FSDP params are alive
-        mgda_tasks: Optional[List[str]] = None,
+        # Loss & MGDA config — controls which losses to compute and MGDA tasks
+        loss_config: Optional[dict] = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -182,8 +182,13 @@ class Bagel(PreTrainedModel):
         else:
             attention_mask = nested_attention_masks
 
-        smoothap_output = None
-        # if self.config.visual_und and vit_token_seqlens is not None:
+        _loss_cfg = loss_config or {}
+        _mgda_cfg = _loss_cfg.get("mgda", {})
+        _mgda_enabled = _mgda_cfg.get("enabled", False)
+        _mgda_task_names = _mgda_cfg.get("tasks", []) if _mgda_enabled else []
+
+        smoothap_loss = None
+        smoothap_sim_stats = None
         if self.config.visual_und:
             cu_seqlens = torch.nn.functional.pad(torch.cumsum(vit_token_seqlens, dim=0), (1, 0))
             cu_seqlens = cu_seqlens.to(torch.int32)
@@ -195,10 +200,24 @@ class Bagel(PreTrainedModel):
                 max_seqlen=max_seqlen,
             )
 
-            # === SmoothAP feature extraction branch ===
-            if smoothap_pairs is not None and len(smoothap_pairs) > 0:
-                smoothap_output = self._compute_smoothap(
+            # === SmoothAP feature extraction + loss ===
+            if (smoothap_pairs is not None and len(smoothap_pairs) > 0
+                    and _loss_cfg.get("smoothap", {}).get("enabled", False)):
+                from train.losses.smoothap_loss import compute_smoothap
+                _sap_data = self._compute_smoothap(
                     packed_vit_token_embed, vit_token_seqlens, smoothap_pairs
+                )
+                _sap_cfg = _loss_cfg["smoothap"]
+                smoothap_loss, smoothap_sim_stats = compute_smoothap(
+                    _sap_data['desc_1'], _sap_data['desc_2'],
+                    _sap_data['pts3d_1'], _sap_data['pts3d_2'],
+                    temperature=_sap_cfg.get("temperature", 0.01),
+                    pos_thresh=_sap_cfg.get("pos_thresh", 0.005),
+                    neg_thresh=_sap_cfg.get("neg_thresh", 0.1),
+                    chunk_size=_sap_cfg.get("chunk_size", 256),
+                    max_pos_per_chunk=_sap_cfg.get("max_pos_per_chunk", 128),
+                    max_neg_per_pos=_sap_cfg.get("max_neg_per_pos", 0),
+                    hard_neg_mining=_sap_cfg.get("hard_neg_mining", False),
                 )
 
             # === Existing path: connector + pos_embed → packed_sequence ===
@@ -243,29 +262,44 @@ class Bagel(PreTrainedModel):
             **extra_inputs,
         )
 
-        # === Generation-side SmoothAP feature extraction ===
-        gen_smoothap_output = None
-        if (self.config.visual_gen and gen_smoothap_pairs is not None
-                and len(gen_smoothap_pairs) > 0):
+        # === Generation-side SmoothAP: feature extraction + loss ===
+        gen_smoothap_loss = None
+        gen_smoothap_sim_stats = None
+        _gs_cfg = _loss_cfg.get("gen_smoothap", {})
+        _gs_enabled = (self.config.visual_gen and gen_smoothap_pairs is not None
+                       and len(gen_smoothap_pairs) > 0
+                       and _gs_cfg.get("enabled", False))
+        if _gs_enabled:
+            from train.losses.smoothap_loss import compute_smoothap
             try:
-                gen_smoothap_output = self._compute_gen_smoothap(
+                _gen_data = self._compute_gen_smoothap(
                     last_hidden_state, packed_vae_token_indexes,
                     patchified_vae_latent_shapes, gen_smoothap_pairs,
+                )
+                gen_smoothap_loss, gen_smoothap_sim_stats = compute_smoothap(
+                    _gen_data['desc_1'], _gen_data['desc_2'],
+                    _gen_data['pts3d_1'], _gen_data['pts3d_2'],
+                    temperature=_gs_cfg.get("temperature", 0.01),
+                    pos_thresh=_gs_cfg.get("pos_thresh", 0.005),
+                    neg_thresh=_gs_cfg.get("neg_thresh", 0.1),
+                    chunk_size=_gs_cfg.get("chunk_size", 256),
+                    max_pos_per_chunk=_gs_cfg.get("max_pos_per_chunk", 128),
+                    max_neg_per_pos=_gs_cfg.get("max_neg_per_pos", 0),
+                    hard_neg_mining=_gs_cfg.get("hard_neg_mining", False),
                 )
             except RuntimeError as e:
                 print(f"[WARNING] gen_smoothap failed ({e}), skipping for this step")
                 torch.cuda.empty_cache()
-                gen_smoothap_output = None
 
         mse = None
-        if self.config.visual_gen:
+        if self.config.visual_gen and _loss_cfg.get("mse", {}).get("enabled", True):
             packed_mse_preds = self.llm2vae(last_hidden_state[mse_loss_indexes])
             target = noise - packed_latent_clean # NOTE: v_t=dx_t/dt=x_1-x_0, pointing from data to noise
             has_mse = packed_timesteps > 0
             mse = (packed_mse_preds - target[has_mse]) ** 2
 
         ce = None
-        if ce_loss_indexes is not None:
+        if ce_loss_indexes is not None and _loss_cfg.get("cross_entropy", {}).get("enabled", True):
             packed_ce_preds = self.language_model.lm_head(last_hidden_state[ce_loss_indexes])
             ce = F.cross_entropy(packed_ce_preds, packed_label_ids, reduction="none")
 
@@ -275,38 +309,52 @@ class Bagel(PreTrainedModel):
         # We use a detached branching leaf so the backward stays within the
         # task heads and never enters the backbone.
         _mgda_grads = {}
-        if mgda_tasks and last_hidden_state.requires_grad:
+        if _mgda_task_names and last_hidden_state.requires_grad:
             mgda_bs = last_hidden_state.detach().requires_grad_(True)
             with torch.backends.cudnn.flags(enabled=False), \
                  torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
 
-                if "cross_entropy" in mgda_tasks and ce_loss_indexes is not None:
+                if "cross_entropy" in _mgda_task_names and ce is not None:
                     _preds = self.language_model.lm_head(mgda_bs[ce_loss_indexes])
                     _loss = F.cross_entropy(_preds, packed_label_ids, reduction="none")
                     g = torch.autograd.grad(_loss.mean(), mgda_bs)[0]
                     _mgda_grads["cross_entropy"] = g.flatten().float()
 
-                if "mse" in mgda_tasks and mse is not None:
+                if "mse" in _mgda_task_names and mse is not None:
                     _preds = self.llm2vae(mgda_bs[mse_loss_indexes])
                     _tgt = (noise - packed_latent_clean).detach()
                     _loss = (_preds - _tgt[has_mse]) ** 2
                     g = torch.autograd.grad(_loss.mean(), mgda_bs)[0]
                     _mgda_grads["mse"] = g.flatten().float()
 
-                if "gen_smoothap" in mgda_tasks and gen_smoothap_output is not None:
+                if "gen_smoothap" in _mgda_task_names and gen_smoothap_loss is not None:
+                    from train.losses.smoothap_loss import compute_smoothap as _compute_smoothap
                     _gen = self._compute_gen_smoothap(
                         mgda_bs, packed_vae_token_indexes,
                         patchified_vae_latent_shapes, gen_smoothap_pairs,
                     )
-                    # Proxy: descriptor energy captures gradient direction
-                    # through gen_refine_conv without needing the full
-                    # SmoothAP ranking (which lives in the loss class).
-                    _proxy = _gen['desc_1'].pow(2).mean() + _gen['desc_2'].pow(2).mean()
-                    g = torch.autograd.grad(_proxy, mgda_bs)[0]
+                    _loss, _ = _compute_smoothap(
+                        _gen['desc_1'], _gen['desc_2'],
+                        _gen['pts3d_1'], _gen['pts3d_2'],
+                        temperature=_gs_cfg.get("temperature", 0.01),
+                        pos_thresh=_gs_cfg.get("pos_thresh", 0.005),
+                        neg_thresh=_gs_cfg.get("neg_thresh", 0.1),
+                        chunk_size=_gs_cfg.get("chunk_size", 256),
+                        max_pos_per_chunk=_gs_cfg.get("max_pos_per_chunk", 128),
+                        max_neg_per_pos=_gs_cfg.get("max_neg_per_pos", 0),
+                        hard_neg_mining=_gs_cfg.get("hard_neg_mining", False),
+                    )
+                    g = torch.autograd.grad(_loss, mgda_bs)[0]
                     _mgda_grads["gen_smoothap"] = g.flatten().float()
 
-        return dict(mse=mse, ce=ce, smoothap=smoothap_output, gen_smoothap=gen_smoothap_output,
-                    _branching_state=last_hidden_state, _mgda_grads=_mgda_grads)
+        return dict(
+            mse=mse, ce=ce,
+            smoothap=smoothap_loss, gen_smoothap=gen_smoothap_loss,
+            _smoothap_sim_stats=smoothap_sim_stats,
+            _gen_smoothap_sim_stats=gen_smoothap_sim_stats,
+            _branching_state=last_hidden_state,
+            _mgda_grads=_mgda_grads,
+        )
 
     # ------------------------------------------------------------------
     # SmoothAP helper

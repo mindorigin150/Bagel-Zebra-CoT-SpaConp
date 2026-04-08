@@ -37,8 +37,8 @@ from train.fsdp_utils import (
     fsdp_ema_setup, fsdp_ema_update,
 )
 import json as _json
-from train.losses import build_losses, compute_total_loss
 from train.losses.mgda import apply_mgda
+from train.losses.smoothap_loss import compute_temperature as _smoothap_temperature
 
 
 @dataclass
@@ -392,7 +392,7 @@ class TrainingArguments:
 
 @torch.no_grad()
 def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
-             training_args, active_losses, device):
+             training_args, loss_config, device):
     """Run validation and return average metrics + total loss.
 
     NOTE: We intentionally keep the model in training mode during evaluation.
@@ -405,6 +405,12 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
     total_metrics = {}
     total_loss_sum = 0.0
     n = 0
+    world_size = dist.get_world_size()
+
+    # Disable MGDA during evaluation
+    _eval_cfg = _json.loads(_json.dumps(loss_config))  # deep copy
+    if "mgda" in _eval_cfg:
+        _eval_cfg["mgda"]["enabled"] = False
 
     for _ in range(eval_steps):
         try:
@@ -428,35 +434,38 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
                 **data,
                 smoothap_pairs=smoothap_pairs,
                 gen_smoothap_pairs=gen_smoothap_pairs,
+                loss_config=_eval_cfg,
             )
 
-        # Build loss context
-        loss_context = {"device": device, "world_size": dist.get_world_size()}
-        loss_context["curr_step"] = 0
-        loss_context["total_steps"] = training_args.total_steps
+        # Inline loss normalization (same as training loop)
+        step_loss = torch.tensor(0.0, device=device)
+        step_log = {}
 
         if loss_dict["ce"] is not None:
             total_ce_tokens = torch.tensor(len(data['ce_loss_indexes']), device=device)
             dist.all_reduce(total_ce_tokens, op=dist.ReduceOp.SUM)
-            loss_context["total_ce_tokens"] = total_ce_tokens
-            loss_context["ce_loss_weights"] = ce_loss_weights
-        else:
-            loss_context["total_ce_tokens"] = torch.tensor(0, device=device)
+            ce_loss = loss_dict["ce"].sum() * world_size / total_ce_tokens
+            step_loss = step_loss + _eval_cfg.get("cross_entropy", {}).get("weight", 1.0) * ce_loss
+            step_log["cross_entropy"] = ce_loss.item()
 
-        if training_args.visual_gen and loss_dict.get("mse") is not None:
+        if loss_dict["mse"] is not None:
             total_mse_tokens = torch.tensor(len(data['mse_loss_indexes']), device=device)
             dist.all_reduce(total_mse_tokens, op=dist.ReduceOp.SUM)
-            loss_context["total_mse_tokens"] = total_mse_tokens
-        else:
-            if "mse" not in loss_dict or loss_dict["mse"] is None:
-                loss_dict["mse"] = None
-            loss_context["total_mse_tokens"] = torch.tensor(0, device=device)
+            mse_loss = loss_dict["mse"].mean(dim=-1).sum() * world_size / total_mse_tokens
+            step_loss = step_loss + _eval_cfg.get("mse", {}).get("weight", 1.0) * mse_loss
+            step_log["mse"] = mse_loss.item()
 
-        loss, loss_log, _ = compute_total_loss(active_losses, loss_dict, loss_context)
+        if loss_dict.get("smoothap") is not None:
+            step_loss = step_loss + _eval_cfg.get("smoothap", {}).get("weight", 1.0) * loss_dict["smoothap"]
+            step_log["smoothap"] = loss_dict["smoothap"].item()
 
-        total_loss_sum += loss.item()
-        for key, value in loss_log.items():
-            total_metrics[key] = total_metrics.get(key, 0.0) + value.item()
+        if loss_dict.get("gen_smoothap") is not None:
+            step_loss = step_loss + _eval_cfg.get("gen_smoothap", {}).get("weight", 1.0) * loss_dict["gen_smoothap"]
+            step_log["gen_smoothap"] = loss_dict["gen_smoothap"].item()
+
+        total_loss_sum += step_loss.item()
+        for key, value in step_log.items():
+            total_metrics[key] = total_metrics.get(key, 0.0) + value
         n += 1
 
     # Average and all_reduce across ranks
@@ -464,11 +473,11 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
     for key, total in total_metrics.items():
         avg = torch.tensor(total / max(n, 1), device=device)
         dist.all_reduce(avg, op=dist.ReduceOp.SUM)
-        val_log[f"val_{key}"] = avg.item() / dist.get_world_size()
+        val_log[f"val_{key}"] = avg.item() / world_size
 
     val_total_loss = torch.tensor(total_loss_sum / max(n, 1), device=device)
     dist.all_reduce(val_total_loss, op=dist.ReduceOp.SUM)
-    val_total_loss = val_total_loss.item() / dist.get_world_size()
+    val_total_loss = val_total_loss.item() / world_size
     val_log["val_total_loss"] = val_total_loss
 
     return val_log, val_total_loss, val_iter
@@ -796,10 +805,19 @@ def main():
         with open(f"/tmp/rank_{_rank}_status.txt", "w") as _f:
             _f.write(f"step={step} stage={stage} gpu_mem={mem}MB {extra}\n")
 
-    # Pre-parse MGDA config so it's available for the first forward pass.
-    _pre_loss_cfg_str = os.environ.get("LOSS_CONFIG", "{}")
-    _pre_mgda_cfg = _json.loads(_pre_loss_cfg_str).get("mgda", {}) if _pre_loss_cfg_str else {}
-    _mgda_tasks_for_fwd = _pre_mgda_cfg.get("tasks", []) if _pre_mgda_cfg.get("enabled", False) else []
+    # Parse loss config from environment variable
+    _loss_cfg_str = os.environ.get("LOSS_CONFIG", "{}")
+    if not _loss_cfg_str:
+        raise RuntimeError(
+            "LOSS_CONFIG environment variable is not set. "
+            "Please launch via launch.py with a YAML config that includes a 'loss:' section."
+        )
+    _loss_cfg = _json.loads(_loss_cfg_str)
+    _mgda_cfg = _loss_cfg.get("mgda", {})
+    use_mgda = _mgda_cfg.get("enabled", False)
+    mgda_tasks = _mgda_cfg.get("tasks", []) if use_mgda else []
+    logger.info(f"Loss config: {list(_loss_cfg.keys())}")
+    logger.info(f"MGDA config: enabled={use_mgda}, tasks={mgda_tasks}")
 
     # train loop
     best_val_loss = float("inf")
@@ -816,6 +834,18 @@ def main():
         data.pop('packed_pose_indexes', None)
         data.pop('packed_pose_tensors', None)
         _update_status(curr_step, "vae_encode")
+
+        # Build per-step loss_config with annealed temperature
+        _step_loss_cfg = _json.loads(_loss_cfg_str)  # fresh copy each step for temperature
+        for _sname in ("smoothap", "gen_smoothap"):
+            _scfg = _step_loss_cfg.get(_sname, {})
+            if _scfg.get("enabled", False) and _scfg.get("temp_schedule"):
+                _scfg["temperature"] = _smoothap_temperature(
+                    _scfg["temp_schedule"], _scfg.get("temp_start", 0.01),
+                    _scfg.get("temp_end", 0.01), _scfg.get("temp_steps"),
+                    curr_step,
+                )
+
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
             if training_args.visual_gen:
                 with torch.no_grad():
@@ -825,80 +855,72 @@ def main():
                 **data,
                 smoothap_pairs=smoothap_pairs,
                 gen_smoothap_pairs=gen_smoothap_pairs,
-                mgda_tasks=_mgda_tasks_for_fwd,
+                loss_config=_step_loss_cfg,
             )
 
         _update_status(curr_step, "loss_compute")
-        # --- Loss computation via modular loss system ---
-        loss_context = {"device": device, "world_size": dist.get_world_size()}
-        loss_context["curr_step"] = curr_step
-        loss_context["total_steps"] = training_args.total_steps
+        world_size = dist.get_world_size()
 
-        # CE token statistics
+        # --- Inline loss normalization + weighted sum ---
+        loss = torch.tensor(0.0, device=device)
+        grad_losses = {}  # non-detached losses for MGDA active-task check
+        loss_log = {}     # detached losses for logging
+
+        # CE
         if loss_dict["ce"] is not None:
             total_ce_tokens = torch.tensor(len(data['ce_loss_indexes']), device=device)
             dist.all_reduce(total_ce_tokens, op=dist.ReduceOp.SUM)
-            loss_context["total_ce_tokens"] = total_ce_tokens
-            loss_context["ce_loss_weights"] = ce_loss_weights
+            _ce_cfg = _step_loss_cfg.get("cross_entropy", {})
+            ce_loss = loss_dict["ce"].sum() * world_size / total_ce_tokens
+            loss = loss + _ce_cfg.get("weight", 1.0) * ce_loss
+            grad_losses["cross_entropy"] = ce_loss
+            loss_log["ce"] = ce_loss.detach()
         else:
-            assert not training_args.visual_und
-            loss_dict["ce"] = None
             total_ce_tokens = torch.tensor(0, device=device)
-            loss_context["total_ce_tokens"] = total_ce_tokens
+            loss_log["ce"] = torch.tensor(0, device=device)
 
-        # MSE token statistics
-        if training_args.visual_gen:
+        # MSE
+        if loss_dict["mse"] is not None:
             total_mse_tokens = torch.tensor(len(data['mse_loss_indexes']), device=device)
             dist.all_reduce(total_mse_tokens, op=dist.ReduceOp.SUM)
-            loss_context["total_mse_tokens"] = total_mse_tokens
+            _mse_cfg = _step_loss_cfg.get("mse", {})
+            mse_loss = loss_dict["mse"].mean(dim=-1).sum() * world_size / total_mse_tokens
+            loss = loss + _mse_cfg.get("weight", 1.0) * mse_loss
+            grad_losses["mse"] = mse_loss
+            loss_log["mse"] = mse_loss.detach()
         else:
-            loss_dict["mse"] = None
             total_mse_tokens = torch.tensor(0, device=device)
-            loss_context["total_mse_tokens"] = total_mse_tokens
+            loss_log["mse"] = torch.tensor(0, device=device)
 
-        # Build losses once on the first step, then reuse
-        if curr_step == train_step:
-            _loss_cfg_str = os.environ.get("LOSS_CONFIG")
-            if not _loss_cfg_str:
-                raise RuntimeError(
-                    "LOSS_CONFIG environment variable is not set. "
-                    "Please launch via launch.py with a YAML config that includes a 'loss:' section."
-                )
-            _loss_cfg = _json.loads(_loss_cfg_str)
-            active_losses = build_losses(_loss_cfg)
-            # MGDA config
-            _mgda_cfg = _loss_cfg.get("mgda", {})
-            use_mgda = _mgda_cfg.get("enabled", False)
-            mgda_tasks = _mgda_cfg.get("tasks", [])
+        # SmoothAP (VIT-side, already scalar from forward)
+        if loss_dict.get("smoothap") is not None:
+            _sap_cfg = _step_loss_cfg.get("smoothap", {})
+            loss = loss + _sap_cfg.get("weight", 1.0) * loss_dict["smoothap"]
+            grad_losses["smoothap"] = loss_dict["smoothap"]
+            loss_log["smoothap"] = loss_dict["smoothap"].detach()
+        else:
+            loss_log["smoothap"] = torch.tensor(0, device=device)
 
-        loss, loss_log, grad_losses = compute_total_loss(active_losses, loss_dict, loss_context)
+        # GenSmoothAP (generation-side, already scalar from forward)
+        if loss_dict.get("gen_smoothap") is not None:
+            _gs_cfg = _step_loss_cfg.get("gen_smoothap", {})
+            loss = loss + _gs_cfg.get("weight", 1.0) * loss_dict["gen_smoothap"]
+            grad_losses["gen_smoothap"] = loss_dict["gen_smoothap"]
+            loss_log["gen_smoothap"] = loss_dict["gen_smoothap"].detach()
+        else:
+            loss_log["gen_smoothap"] = torch.tensor(0, device=device)
+
+        # Sim stats from forward (for logging)
+        _smoothap_sim_stats = loss_dict.get("_smoothap_sim_stats")
+        _gen_smoothap_sim_stats = loss_dict.get("_gen_smoothap_sim_stats")
 
         # --- MGDA: register hook on branching_state for Pareto-optimal backbone gradient ---
-        # loss is NOT modified — task heads keep original gradients.
-        branching_state = loss_dict.pop("_branching_state", None)
-        mgda_grads = loss_dict.pop("_mgda_grads", {})
+        branching_state = loss_dict.get("_branching_state")
+        mgda_grads = loss_dict.get("_mgda_grads", {})
         mgda_alphas = {}
+        mgda_diag = {}
         if use_mgda and branching_state is not None and branching_state.requires_grad:
-            mgda_alphas = apply_mgda(grad_losses, branching_state, mgda_tasks, mgda_grads=mgda_grads)
-
-        # Update loss_dict for downstream logging
-        loss_dict = {}
-        if "cross_entropy" in loss_log:
-            loss_dict["ce"] = loss_log["cross_entropy"]
-        else:
-            loss_dict["ce"] = torch.tensor(0, device=device)
-        if "mse" in loss_log:
-            loss_dict["mse"] = loss_log["mse"]
-        else:
-            loss_dict["mse"] = torch.tensor(0, device=device)
-        if "smoothap" in loss_log:
-            loss_dict["smoothap"] = loss_log["smoothap"]
-        else:
-            loss_dict["smoothap"] = torch.tensor(0, device=device)
-        if "gen_smoothap" in loss_log:
-            loss_dict["gen_smoothap"] = loss_log["gen_smoothap"]
-        else:
-            loss_dict["gen_smoothap"] = torch.tensor(0, device=device)
+            mgda_alphas, mgda_diag = apply_mgda(grad_losses, branching_state, mgda_tasks, mgda_grads=mgda_grads)
 
         # Replace NaN loss with zero to keep all FSDP ranks in sync.
         # Using `continue` would skip backward/optimizer which contain
@@ -932,7 +954,7 @@ def main():
             steps_per_sec = training_args.log_every / (end_time - start_time)
             message = f"(step={curr_step:07d}) "
             wandb_log = {}
-            for key, value in loss_dict.items():
+            for key, value in loss_log.items():
                 # Reduce loss history over all processes:
                 avg_loss = torch.tensor(value.item(), device=device)
                 dist.all_reduce(avg_loss, op=dist.ReduceOp.SUM)
@@ -955,17 +977,23 @@ def main():
             message += f"grad_norm/llm2vae: {_gn_llm2vae:.4f}, "
 
             # Similarity stats logging
-            for name, weight, loss_fn in active_losses:
-                if hasattr(loss_fn, '_sim_stats'):
-                    for k, v in loss_fn._sim_stats.items():
-                        wandb_log[f'{name}/{k}'] = v
-                        message += f"{name}/{k}: {v:.4f}, "
-
-            logger.info(message)
+            for _ss_name, _ss in [("smoothap", _smoothap_sim_stats),
+                                  ("gen_smoothap", _gen_smoothap_sim_stats)]:
+                if _ss is not None:
+                    for k, v in _ss.items():
+                        wandb_log[f'{_ss_name}/{k}'] = v
+                        message += f"{_ss_name}/{k}: {v:.4f}, "
 
             # MGDA alpha logging
-            for name, alpha in mgda_alphas.items():
-                wandb_log[f'mgda/alpha_{name}'] = alpha
+            if mgda_alphas:
+                for name, alpha in mgda_alphas.items():
+                    wandb_log[f'mgda/alpha_{name}'] = alpha
+                    message += f"mgda/alpha_{name}: {alpha:.4f}, "
+                for k, v in mgda_diag.items():
+                    wandb_log[f'mgda/{k}'] = v
+                    message += f"mgda/{k}: {v:.6f}, "
+
+            logger.info(message)
 
             mem_allocated = torch.tensor(torch.cuda.max_memory_allocated() / 1024**2, device=device)
             dist.all_reduce(mem_allocated, op=dist.ReduceOp.MAX)
@@ -990,7 +1018,7 @@ def main():
             val_log, val_total_loss, val_iter = evaluate(
                 fsdp_model, val_iter, val_loader, training_args.eval_steps,
                 vae_model if training_args.visual_gen else None,
-                training_args, active_losses, device,
+                training_args, _step_loss_cfg, device,
             )
             if dist.get_rank() == 0:
                 logger.info(f"(step={curr_step:07d}) Val: {val_log}")

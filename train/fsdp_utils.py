@@ -48,7 +48,7 @@ class FSDPConfig:
 def fsdp_wrapper(original_model, fsdp_config, ignored_modules=[]):
     if fsdp_config.sharding_strategy == 'HYBRID_SHARD':
         device_mesh = init_device_mesh(
-            "cuda", 
+            "cuda",
             mesh_shape=(fsdp_config.num_replicate, fsdp_config.num_shard),
             mesh_dim_names=("replicate", "shard")
         )

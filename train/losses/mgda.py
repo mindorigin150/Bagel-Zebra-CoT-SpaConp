@@ -11,7 +11,7 @@ Uses the Frank-Wolfe algorithm which only needs K*(K+1)/2 dot-products.
 import torch
 
 
-def mgda_solve(grads: list, max_iter: int = 20, eps: float = 1e-6) -> list:
+def mgda_solve(grads: list, max_iter: int = 20, eps: float = 1e-30) -> tuple:
     """Solve the MGDA problem for K tasks.
 
     Args:
@@ -21,13 +21,14 @@ def mgda_solve(grads: list, max_iter: int = 20, eps: float = 1e-6) -> list:
         eps: Convergence threshold.
 
     Returns:
-        List of K floats (α_k ≥ 0, Σα_k = 1) — the Pareto-optimal weights.
+        ``(alphas, gram_matrix)`` where *alphas* is a list of K floats
+        (α_k ≥ 0, Σα_k = 1) and *gram_matrix* is the K×K Gram matrix.
     """
     K = len(grads)
     if K == 0:
-        return []
+        return [], None
     if K == 1:
-        return [1.0]
+        return [1.0], None
 
     # Build Gram matrix (K×K) — only K*(K+1)/2 dot products
     G = torch.zeros(K, K, device=grads[0].device, dtype=torch.float32)
@@ -58,7 +59,7 @@ def mgda_solve(grads: list, max_iter: int = 20, eps: float = 1e-6) -> list:
         alpha = (1 - gamma) * alpha
         alpha[t_star] += gamma
 
-    return alpha.tolist()
+    return alpha.tolist(), G
 
 
 def apply_mgda(
@@ -90,9 +91,18 @@ def apply_mgda(
             per_task_grads.append(mgda_grads[name])
 
     if len(per_task_grads) < 2:
-        return {}
+        return {}, {}
 
-    alphas = mgda_solve(per_task_grads)
+    alphas, G = mgda_solve(per_task_grads)
+
+    # Build diagnostics: gradient norms and Gram matrix
+    diag = {}
+    for i, name in enumerate(task_names):
+        diag[f"grad_norm_{name}"] = G[i, i].sqrt().item()
+    for i in range(len(task_names)):
+        for j in range(i + 1, len(task_names)):
+            cos = G[i, j] / (G[i, i].sqrt() * G[j, j].sqrt() + 1e-12)
+            diag[f"cos_{task_names[i]}_{task_names[j]}"] = cos.item()
 
     # MGDA-weighted gradient at the branching point
     mgda_grad = sum(a * g for a, g in zip(alphas, per_task_grads))
@@ -101,4 +111,4 @@ def apply_mgda(
     # Hook: replace branching_state gradient so backbone sees MGDA direction
     branching_state.register_hook(lambda grad: mgda_grad)
 
-    return dict(zip(task_names, alphas))
+    return dict(zip(task_names, alphas)), diag

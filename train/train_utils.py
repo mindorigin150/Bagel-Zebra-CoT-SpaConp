@@ -4,6 +4,11 @@
 import logging
 import os
 
+import torch
+import torch.distributed as dist
+import torch.distributed.fsdp._traversal_utils as traversal_utils
+from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
+
 
 def create_logger(logging_dir, rank, filename="log"):
     """
@@ -37,9 +42,28 @@ def get_latest_ckpt(checkpoint_dir):
 
 
 def param_grad_norm(model, name_substr: str) -> float:
-    """Compute total L2 grad norm for parameters whose name contains *name_substr*."""
+    """Compute total L2 grad norm for parameters whose FQN contains *name_substr*.
+
+    For FSDP models, this replicates the gradient access pattern of
+    ``FSDP.clip_grad_norm_()`` — iterating ``handle.flat_param._params``
+    and all-reducing across ``model.process_group`` — so that sharded
+    gradients are correctly aggregated across ranks.
+    """
+    if not isinstance(model, FSDP):
+        total_sq = 0.0
+        for name, param in model.named_parameters():
+            if name_substr in name and param.grad is not None:
+                total_sq += param.grad.detach().float().norm().item() ** 2
+        return total_sq ** 0.5
+
+    # FSDP path: access params through handles (same as clip_grad_norm_)
     total_sq = 0.0
-    for name, param in model.named_parameters():
-        if name_substr in name and param.grad is not None:
-            total_sq += param.grad.detach().float().norm().item() ** 2
-    return total_sq ** 0.5
+    for handle in traversal_utils._get_fsdp_handles(model):
+        if handle._use_orig_params and handle.flat_param._params is not None:
+            for fqn, param in zip(handle.flat_param._fqns, handle.flat_param._params):
+                if name_substr in fqn and param.grad is not None:
+                    total_sq += param.grad.detach().float().norm().item() ** 2
+
+    total_sq_t = torch.tensor(total_sq, device=model.compute_device)
+    dist.all_reduce(total_sq_t, group=model.process_group)
+    return total_sq_t.item() ** 0.5
