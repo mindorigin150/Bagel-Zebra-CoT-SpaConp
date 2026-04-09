@@ -83,14 +83,14 @@ tmux send-keys -t train C-c
 
 ## How to modify hyperparameters for experiments
 
-配置文件 `configs/experiments/v9/v9.3-objaverse-64views-bagel.yaml` 中包含以下可调超参：
+配置文件 `configs/experiments/v9/v9.4-objaverse-64views-bagel.yaml` 中包含以下可调超参：
 ```yaml
 loss:
   gen_smoothap:
     pos_margin: 0.75           # margin-based 正则的激活阈值
-    pos_reg_weight: 0.5        # 正则权重
-    triplet_margin: 0.15       # triplet loss 要求的最小 gap
-    triplet_weight: 1.0        # triplet loss 的权重
+    pos_reg_weight: 1.0        # 正则权重
+    infonce_temp: 0.1          # InfoNCE 温度（独立于 SmoothAP 温度）
+    infonce_alpha: 1.0         # InfoNCE 自适应权重（1.0 = 与 ap_loss 等贡献）
 ```
 
 **各超参说明：**
@@ -99,23 +99,23 @@ loss:
 |------|------|------|
 | `pos_margin` | 正则激活阈值 | `pos_reg = relu(pos_margin - pos_sim).mean()`；pos_sim > pos_margin 时梯度为 0，不干预；pos_sim < pos_margin 时产生惩罚推回 |
 | `pos_reg_weight` | 正则权重 | 因为 margin-based 在高 pos_sim 时不激活，可以用较大 weight |
-| `triplet_margin` | 最小 gap 要求 | `triplet_loss = relu(triplet_margin + hardest_neg_sim - pos_sim).mean()`；要求 pos_sim 比最难负样本高出至少 triplet_margin |
-| `triplet_weight` | triplet loss 权重 | 与 ap_loss 同量级，在 SmoothAP 梯度退化的初始阶段提供恒定梯度 |
+| `infonce_temp` | InfoNCE 温度 | 控制 softmax 的尖锐度；越小梯度越尖锐（关注最难负样本），越大越平滑（均匀推开所有负样本） |
+| `infonce_alpha` | InfoNCE 自适应权重 | 自动对齐到 ap_loss 尺度：`effective_weight = alpha * ap_loss / infonce_loss`。1.0 = 等贡献，2.0 = infonce 贡献是 ap_loss 的 2 倍 |
 
 编辑此文件中对应的值即可。**严禁修改其他代码文件。**
 
-## Experiment Plan: Iterative Hyperparameter Tuning (v9.3)
+## Experiment Plan: Iterative Hyperparameter Tuning (v9.4)
 
 **总目标**：找到一组超参组合，使模型在 3D correspondence 任务上产生最佳训练动态。
 
-**配置文件**：`configs/experiments/v9/v9.3-objaverse-64views-bagel.yaml`
+**配置文件**：`configs/experiments/v9/v9.4-objaverse-64views-bagel.yaml`
 
 **方法**：最多 **15 轮**迭代探索，每轮最多 **150 步**。你根据每轮的训练日志自行决定下一轮的超参调整策略。可在任意轮次判断已达到满意效果后**提前终止**整个实验。
 
 ### 每轮流程
 
 1. 根据上一轮的日志分析，决定本轮要调整哪些超参及其新值
-2. 编辑 `v9.3-objaverse-64views-bagel.yaml` 中的对应超参
+2. 编辑 `v9.4-objaverse-64views-bagel.yaml` 中的对应超参
 3. 启动训练，运行最多 **150 步**（可提前终止：明显效果差时可在 50-80 步左右 kill）
 4. 收集并分析训练日志中的指标，记录本轮结论
 5. 决定下一步：继续调参 / 提前结束实验
@@ -124,10 +124,10 @@ loss:
 
 | 超参 | 当前默认值 | 建议探索范围 | 说明 |
 |------|-----------|-------------|------|
-| `pos_margin` | 0.75 | 0.5 ~ 0.9 | 过低→正则几乎不激活；过高→始终惩罚，阻碍学习 |
-| `pos_reg_weight` | 0.5 | 0.1 ~ 2.0 | 配合 margin-based 机制，可承受较大值 |
-| `triplet_margin` | 0.15 | 0.05 ~ 0.3 | 过小→triplet loss 迅速归零无贡献；过大→要求过高导致梯度冲突 |
-| `triplet_weight` | 1.0 | 0.1 ~ 5.0 | 与 ap_loss 的相对权重 |
+| `pos_margin` | 0.75 | 0.5 ~ 0.85 | 过低→正则几乎不激活；过高→始终惩罚，阻碍学习 |
+| `pos_reg_weight` | 1.0 | 0.5 ~ 5.0 | 配合 margin-based 机制，可承受较大值 |
+| `infonce_temp` | 0.1 | 0.05 ~ 0.5 | 过小→梯度尖锐易震荡；过大→梯度太弱 bootstrap 慢 |
+| `infonce_alpha` | 1.0 | 0.3 ~ 3.0 | 自适应权重，1.0 = 与 ap_loss 等贡献；自动对齐尺度，无需关心 loss 绝对值 |
 
 注意：每轮建议只调 1-2 个超参，保持其他不变，方便归因。
 
@@ -139,29 +139,30 @@ loss:
 |------|---------|---------|
 | `gen_smoothap/ap_loss` | 持续下降 | 停滞不动或上升 |
 | `gen_smoothap/gap` (= pos_sim - neg_sim) | 持续增大 | 持平或缩小 |
+| `gen_smoothap/hardest_gap` (= pos_sim - hardest_neg_sim) | 从负值逐步增长 | 持续变负（hardest neg 比 pos 更像） |
 | `gen_smoothap/neg_sim` | 持续下降 | 不降甚至上升 |
-| `gen_smoothap/pos_sim` | 保持较高（> 0.8） | 崩塌至 < 0.5 |
+| `gen_smoothap/pos_sim` | 保持较高（> 0.6） | 崩塌至 < 0.5 |
 | `gen_smoothap/pos_reg` | 相对于 ap_loss 较小 | 远大于 ap_loss → 正则主导 |
-| `gen_smoothap/triplet_loss` | 逐步下降，最终接近 0 | 始终为 0（margin 太小，无学习信号）或始终很大不收敛（margin 太大） |
+| `gen_smoothap/infonce_loss` | 缓慢下降 | 不下降（temp 太大）或剧烈震荡 |
 
 **好的超参组合的综合特征**：
 - `ap_loss` 稳步下降，是 total loss 的主要组成
 - `gap` 持续增大，说明模型学会了区分正负样本
-- `triplet_loss` 在初始阶段提供辅助梯度，随着 gap 增大逐步降至 0
+- `infonce_loss` 持续下降，说明正样本分类能力在提升
 - `pos_reg` 仅在 pos_sim 异常低时介入，正常训练时接近 0
-- `pos_sim` 保持在 0.8 以上
+- `pos_sim` 保持在 0.6 以上
 
 **常见异常模式及对策**：
+- **pos_sim 崩塌（< 0.5）**：`infonce_alpha` 太大或 `pos_reg_weight` 太小 → 降低 infonce_alpha 或提高 pos_reg_weight
 - **ap_loss 停滞 + pos_reg 很大**：`pos_reg_weight` 过大或 `pos_margin` 过高 → 降低 weight 或降低 margin
-- **pos_sim 崩塌**：`pos_margin` 过低导致正则来不及激活 → 提高 pos_margin 或 pos_reg_weight
-- **triplet_loss 始终为 0**：`triplet_margin` 太小，gap 已经满足要求 → 若 ap_loss 仍在正常下降则无需调整；若整体不收敛则提高 margin
-- **triplet_loss 居高不下**：`triplet_margin` 过大，模型难以满足 → 降低 margin 或降低 triplet_weight
-- **gap 不增长**：triplet 和 ap_loss 可能在互相拉扯 → 降低 triplet_weight 让 ap_loss 主导
+- **gap 不增长**：`infonce_alpha` 太小，bootstrap 力度不足 → 提高 infonce_alpha
+- **infonce_loss 不动**：`infonce_temp` 太大，softmax 太平滑 → 降低 temp
+- **训练震荡**：`infonce_temp` 太小，梯度太尖锐 → 提高 temp
 
 ### 提前终止条件
 
 满足以下任一条件时可提前结束整个实验：
-- 已找到一组超参组合，在 150 步内表现出上述「良好表现」的全部特征
+- 已找到一组超参组合，在 145 步内表现出上述「良好表现」的全部特征
 - 经过多轮探索后收敛到一个稳定的超参区间，继续微调已无明显改善
 - 15 轮全部用完
 
@@ -174,7 +175,7 @@ loss:
    `tmux send-keys -t train "conda activate bagel && cd \$SCRATCH/Bagel-Zebra-CoT-SpaConp && python launch.py configs/experiments/v9/v9.3-objaverse-64views-bagel.yaml" Enter`
 4. 用 `tmux capture-pane -t train -p -S -200` 轮询，等待 loss 开始打印（~10 min 加载时间）
 5. loss 出现后：停止 `occupy.py`，启动 `occupy_adaptive.py`
-6. 持续监控指标，直到达到目标步数（最多 150 步）或触发提前终止条件
+6. 持续监控指标，直到达到目标步数（最多 145 步）或触发提前终止条件
 7. 停止 `occupy_adaptive.py` → 立即启动 `occupy.py` → 再 kill training
 8. 训练日志由 `launch.py` 自动保存到 `logs/` 目录（无需手动 capture）
 

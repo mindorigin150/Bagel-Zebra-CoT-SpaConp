@@ -219,9 +219,15 @@ class Bagel(PreTrainedModel):
                     pos_margin=_sap_cfg.get("pos_margin", 0.0),
                     infonce_temp=_sap_cfg.get("infonce_temp", 0.0),
                 )
-                smoothap_loss = (_sap_ap
-                                 + _sap_cfg.get("pos_reg_weight", 0.0) * _sap_reg
-                                 + _sap_cfg.get("infonce_weight", 0.0) * _sap_infonce)
+                _infonce_alpha = _sap_cfg.get("infonce_alpha", 0.0)
+                if _infonce_alpha > 0 and _sap_infonce.item() > 1e-6:
+                    _infonce_scale = _sap_ap.detach() / (_sap_infonce.detach() + 1e-6)
+                    smoothap_loss = (_sap_ap
+                                     + _sap_cfg.get("pos_reg_weight", 0.0) * _sap_reg
+                                     + _infonce_alpha * _infonce_scale * _sap_infonce)
+                else:
+                    smoothap_loss = (_sap_ap
+                                     + _sap_cfg.get("pos_reg_weight", 0.0) * _sap_reg)
 
             # === Existing path: connector + pos_embed → packed_sequence ===
             packed_vit_token_embed = self.connector(packed_vit_token_embed)
@@ -275,6 +281,7 @@ class Bagel(PreTrainedModel):
         gen_smoothap_ap_loss = None
         gen_smoothap_pos_reg = None
         gen_smoothap_infonce_loss = None
+        gen_smoothap_infonce_ew = None  # effective weight (alpha * scale) for logging
         _gs_enabled = (self.config.visual_gen and gen_smoothap_pairs is not None
                        and len(gen_smoothap_pairs) > 0
                        and _gs_cfg.get("enabled", False))
@@ -301,9 +308,16 @@ class Bagel(PreTrainedModel):
                     pos_margin=_gs_cfg.get("pos_margin", 0.0),
                     infonce_temp=_gs_cfg.get("infonce_temp", 0.0),
                 )
-                gen_smoothap_loss = (_gs_ap
-                                     + _gs_cfg.get("pos_reg_weight", 0.0) * _gs_reg
-                                     + _gs_cfg.get("infonce_weight", 0.0) * _gs_infonce)
+                _infonce_alpha = _gs_cfg.get("infonce_alpha", 0.0)
+                if _infonce_alpha > 0 and _gs_infonce.item() > 1e-6:
+                    _infonce_scale = _gs_ap.detach() / (_gs_infonce.detach() + 1e-6)
+                    gen_smoothap_loss = (_gs_ap
+                                         + _gs_cfg.get("pos_reg_weight", 0.0) * _gs_reg
+                                         + _infonce_alpha * _infonce_scale * _gs_infonce)
+                    gen_smoothap_infonce_ew = (_infonce_alpha * _infonce_scale).item()
+                else:
+                    gen_smoothap_loss = (_gs_ap
+                                         + _gs_cfg.get("pos_reg_weight", 0.0) * _gs_reg)
                 gen_smoothap_ap_loss = _gs_ap.detach()
                 gen_smoothap_pos_reg = _gs_reg.detach()
                 gen_smoothap_infonce_loss = _gs_infonce.detach()
@@ -331,6 +345,7 @@ class Bagel(PreTrainedModel):
             _gen_smoothap_ap_loss=gen_smoothap_ap_loss if _gs_enabled else None,
             _gen_smoothap_pos_reg=gen_smoothap_pos_reg if _gs_enabled else None,
             _gen_smoothap_infonce_loss=gen_smoothap_infonce_loss if _gs_enabled else None,
+            _gen_smoothap_infonce_ew=gen_smoothap_infonce_ew if _gs_enabled else None,
         )
 
     # ------------------------------------------------------------------
