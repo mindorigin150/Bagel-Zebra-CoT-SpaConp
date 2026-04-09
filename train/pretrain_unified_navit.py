@@ -965,6 +965,10 @@ def main():
                     _gap = _ss['pos_sim'] - _ss['neg_sim']
                     wandb_log[f'{_ss_name}/gap'] = _gap
                     message += f"{_ss_name}/gap: {_gap:.4f}, "
+                    if 'hardest_neg_sim' in _ss:
+                        _hgap = _ss['pos_sim'] - _ss['hardest_neg_sim']
+                        wandb_log[f'{_ss_name}/hardest_gap'] = _hgap
+                        message += f"{_ss_name}/hardest_gap: {_hgap:.4f}, "
             # Gen-SmoothAP loss breakdown (ap_loss vs pos_reg)
             _gs_ap_loss = loss_dict.get("_gen_smoothap_ap_loss")
             _gs_pos_reg = loss_dict.get("_gen_smoothap_pos_reg")
@@ -974,10 +978,10 @@ def main():
             if _gs_pos_reg is not None:
                 wandb_log['gen_smoothap/pos_reg'] = _gs_pos_reg.item()
                 message += f"gen_smoothap/pos_reg: {_gs_pos_reg.item():.4f}, "
-            _gs_triplet = loss_dict.get("_gen_smoothap_triplet_loss")
-            if _gs_triplet is not None:
-                wandb_log['gen_smoothap/triplet_loss'] = _gs_triplet.item()
-                message += f"gen_smoothap/triplet_loss: {_gs_triplet.item():.4f}, "
+            _gs_infonce = loss_dict.get("_gen_smoothap_infonce_loss")
+            if _gs_infonce is not None:
+                wandb_log['gen_smoothap/infonce_loss'] = _gs_infonce.item()
+                message += f"gen_smoothap/infonce_loss: {_gs_infonce.item():.4f}, "
 
             logger.info(message)
 

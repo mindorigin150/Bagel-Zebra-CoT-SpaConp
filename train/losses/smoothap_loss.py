@@ -56,7 +56,7 @@ def compute_smoothap(
     hard_neg_mining=False,
     pos_reg_weight=0.0,
     pos_margin=0.0,
-    triplet_margin=0.0,
+    infonce_temp=0.0,
 ):
     """Compute Smooth Average-Precision loss.
 
@@ -95,7 +95,9 @@ def compute_smoothap(
     all_pos_count = 0
     all_neg_sim_sum = 0.0
     all_neg_count = 0
-    all_triplet = []
+    all_infonce = []
+    all_hardest_neg_sim_sum = 0.0
+    all_hardest_neg_count = 0
 
     for start in range(0, K, chunk):
         end = min(start + chunk, K)
@@ -135,16 +137,20 @@ def compute_smoothap(
         all_neg_sim_sum += (sim_rows.detach() * neg_mask.float()).sum().item()
         all_neg_count += neg_mask.sum().item()
 
-        # Triplet loss: use true hardest negative BEFORE sub-sampling
-        if triplet_margin > 0:
-            neg_sim_for_triplet = sim_rows.masked_fill(~neg_mask, float('-inf'))
-            hardest_neg_sim, _ = neg_sim_for_triplet.max(dim=-1)
-            has_neg = hardest_neg_sim > float('-inf')
-            if has_neg.any():
-                violations = torch.relu(
-                    triplet_margin + hardest_neg_sim[has_neg] - pos_sim[has_neg]
-                )
-                all_triplet.append(violations)
+        # --- hardest_neg_sim stats + InfoNCE (BEFORE neg sub-sampling) ---
+        neg_sim_masked = sim_rows.masked_fill(~neg_mask, float('-inf'))
+        hardest_neg, _ = neg_sim_masked.max(dim=-1)  # (P,)
+        has_neg = hardest_neg > float('-inf')
+        if has_neg.any():
+            all_hardest_neg_sim_sum += hardest_neg[has_neg].detach().sum().item()
+            all_hardest_neg_count += has_neg.sum().item()
+
+        if infonce_temp > 0:
+            pos_logit = pos_sim / infonce_temp                              # (P,)
+            neg_logits = (sim_rows / infonce_temp).masked_fill(~neg_mask, float('-inf'))  # (P, K)
+            all_logits = torch.cat([pos_logit.unsqueeze(-1), neg_logits], dim=-1)  # (P, K+1)
+            infonce_per_pair = -pos_logit + torch.logsumexp(all_logits, dim=-1)    # (P,)
+            all_infonce.append(infonce_per_pair)
 
         # Sub-sample negatives per positive to keep ranking tractable.
         if max_neg_per_pos > 0:
@@ -186,6 +192,7 @@ def compute_smoothap(
         sim_stats = {
             'pos_sim': all_pos_sim_sum / all_pos_count,
             'neg_sim': all_neg_sim_sum / max(all_neg_count, 1),
+            'hardest_neg_sim': all_hardest_neg_sim_sum / max(all_hardest_neg_count, 1),
         }
 
     zero = torch.tensor(0.0, device=desc_1.device, requires_grad=True)
@@ -206,10 +213,10 @@ def compute_smoothap(
     else:
         pos_reg = zero
 
-    # Triplet loss
-    if len(all_triplet) > 0:
-        triplet_loss = torch.cat(all_triplet).mean()
+    # InfoNCE loss
+    if len(all_infonce) > 0:
+        infonce_loss = torch.cat(all_infonce).mean()
     else:
-        triplet_loss = zero
+        infonce_loss = zero
 
-    return ap_loss, pos_reg, triplet_loss, sim_stats
+    return ap_loss, pos_reg, infonce_loss, sim_stats
