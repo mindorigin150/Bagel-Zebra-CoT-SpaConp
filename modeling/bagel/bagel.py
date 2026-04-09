@@ -205,7 +205,7 @@ class Bagel(PreTrainedModel):
                     packed_vit_token_embed, vit_token_seqlens, smoothap_pairs
                 )
                 _sap_cfg = _loss_cfg["smoothap"]
-                _sap_ap, _sap_reg, smoothap_sim_stats = compute_smoothap(
+                _sap_ap, _sap_reg, _sap_triplet, smoothap_sim_stats = compute_smoothap(
                     _sap_data['desc_1'], _sap_data['desc_2'],
                     _sap_data['pts3d_1'], _sap_data['pts3d_2'],
                     temperature=_sap_cfg.get("temperature", 0.01),
@@ -216,8 +216,12 @@ class Bagel(PreTrainedModel):
                     max_neg_per_pos=_sap_cfg.get("max_neg_per_pos", 0),
                     hard_neg_mining=_sap_cfg.get("hard_neg_mining", False),
                     pos_reg_weight=_sap_cfg.get("pos_reg_weight", 0.0),
+                    pos_margin=_sap_cfg.get("pos_margin", 0.0),
+                    triplet_margin=_sap_cfg.get("triplet_margin", 0.0),
                 )
-                smoothap_loss = _sap_ap + _sap_cfg.get("pos_reg_weight", 0.0) * _sap_reg
+                smoothap_loss = (_sap_ap
+                                 + _sap_cfg.get("pos_reg_weight", 0.0) * _sap_reg
+                                 + _sap_cfg.get("triplet_weight", 0.0) * _sap_triplet)
 
             # === Existing path: connector + pos_embed → packed_sequence ===
             packed_vit_token_embed = self.connector(packed_vit_token_embed)
@@ -270,6 +274,7 @@ class Bagel(PreTrainedModel):
         gen_smoothap_sim_stats = None
         gen_smoothap_ap_loss = None
         gen_smoothap_pos_reg = None
+        gen_smoothap_triplet_loss = None
         _gs_enabled = (self.config.visual_gen and gen_smoothap_pairs is not None
                        and len(gen_smoothap_pairs) > 0
                        and _gs_cfg.get("enabled", False))
@@ -282,7 +287,7 @@ class Bagel(PreTrainedModel):
                     _gs_features, packed_vae_token_indexes,
                     patchified_vae_latent_shapes, gen_smoothap_pairs,
                 )
-                _gs_ap, _gs_reg, gen_smoothap_sim_stats = compute_smoothap(
+                _gs_ap, _gs_reg, _gs_triplet, gen_smoothap_sim_stats = compute_smoothap(
                     _gen_data['desc_1'], _gen_data['desc_2'],
                     _gen_data['pts3d_1'], _gen_data['pts3d_2'],
                     temperature=_gs_cfg.get("temperature", 0.01),
@@ -293,10 +298,15 @@ class Bagel(PreTrainedModel):
                     max_neg_per_pos=_gs_cfg.get("max_neg_per_pos", 0),
                     hard_neg_mining=_gs_cfg.get("hard_neg_mining", False),
                     pos_reg_weight=_gs_cfg.get("pos_reg_weight", 0.0),
+                    pos_margin=_gs_cfg.get("pos_margin", 0.0),
+                    triplet_margin=_gs_cfg.get("triplet_margin", 0.0),
                 )
-                gen_smoothap_loss = _gs_ap + _gs_cfg.get("pos_reg_weight", 0.0) * _gs_reg
+                gen_smoothap_loss = (_gs_ap
+                                     + _gs_cfg.get("pos_reg_weight", 0.0) * _gs_reg
+                                     + _gs_cfg.get("triplet_weight", 0.0) * _gs_triplet)
                 gen_smoothap_ap_loss = _gs_ap.detach()
                 gen_smoothap_pos_reg = _gs_reg.detach()
+                gen_smoothap_triplet_loss = _gs_triplet.detach()
             except RuntimeError as e:
                 print(f"[WARNING] gen_smoothap failed ({e}), skipping for this step")
                 torch.cuda.empty_cache()
@@ -320,6 +330,7 @@ class Bagel(PreTrainedModel):
             _gen_smoothap_sim_stats=gen_smoothap_sim_stats,
             _gen_smoothap_ap_loss=gen_smoothap_ap_loss if _gs_enabled else None,
             _gen_smoothap_pos_reg=gen_smoothap_pos_reg if _gs_enabled else None,
+            _gen_smoothap_triplet_loss=gen_smoothap_triplet_loss if _gs_enabled else None,
         )
 
     # ------------------------------------------------------------------

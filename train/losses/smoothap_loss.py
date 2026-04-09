@@ -55,6 +55,8 @@ def compute_smoothap(
     max_neg_per_pos=0,
     hard_neg_mining=False,
     pos_reg_weight=0.0,
+    pos_margin=0.0,
+    triplet_margin=0.0,
 ):
     """Compute Smooth Average-Precision loss.
 
@@ -93,6 +95,7 @@ def compute_smoothap(
     all_pos_count = 0
     all_neg_sim_sum = 0.0
     all_neg_count = 0
+    all_triplet = []
 
     for start in range(0, K, chunk):
         end = min(start + chunk, K)
@@ -125,12 +128,23 @@ def compute_smoothap(
         del dist_chunk, sim_chunk
 
         # Collect similarity stats for monitoring
-        if pos_reg_weight > 0:
+        if pos_reg_weight > 0 or pos_margin > 0:
             all_pos_sim_raw.append(pos_sim)
         all_pos_sim_sum += pos_sim.detach().sum().item()
         all_pos_count += pos_sim.shape[0]
         all_neg_sim_sum += (sim_rows.detach() * neg_mask.float()).sum().item()
         all_neg_count += neg_mask.sum().item()
+
+        # Triplet loss: use true hardest negative BEFORE sub-sampling
+        if triplet_margin > 0:
+            neg_sim_for_triplet = sim_rows.masked_fill(~neg_mask, float('-inf'))
+            hardest_neg_sim, _ = neg_sim_for_triplet.max(dim=-1)
+            has_neg = hardest_neg_sim > float('-inf')
+            if has_neg.any():
+                violations = torch.relu(
+                    triplet_margin + hardest_neg_sim[has_neg] - pos_sim[has_neg]
+                )
+                all_triplet.append(violations)
 
         # Sub-sample negatives per positive to keep ranking tractable.
         if max_neg_per_pos > 0:
@@ -177,15 +191,25 @@ def compute_smoothap(
     zero = torch.tensor(0.0, device=desc_1.device, requires_grad=True)
 
     if len(all_ap) == 0:
-        return zero, zero, sim_stats
+        return zero, zero, zero, sim_stats
 
     all_ap = torch.cat(all_ap, dim=0)
     ap_loss = torch.mean(1. - all_ap)
 
-    # Positive similarity regularization: mean(1 - pos_sim)
+    # Positive similarity regularization
     if len(all_pos_sim_raw) > 0:
-        pos_reg = (1.0 - torch.cat(all_pos_sim_raw)).mean()
+        cat_pos_sim = torch.cat(all_pos_sim_raw)
+        if pos_margin > 0:
+            pos_reg = torch.relu(pos_margin - cat_pos_sim).mean()
+        else:
+            pos_reg = (1.0 - cat_pos_sim).mean()
     else:
         pos_reg = zero
 
-    return ap_loss, pos_reg, sim_stats
+    # Triplet loss
+    if len(all_triplet) > 0:
+        triplet_loss = torch.cat(all_triplet).mean()
+    else:
+        triplet_loss = zero
+
+    return ap_loss, pos_reg, triplet_loss, sim_stats

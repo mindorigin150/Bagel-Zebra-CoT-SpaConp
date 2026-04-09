@@ -31,6 +31,37 @@ import yaml
 from train.config_loader import deep_merge, load_yaml, parse_overrides, yaml_to_cli_args
 
 
+def run_with_tee(cmd: list, env: dict, log_path: str) -> int:
+    """Run *cmd*, teeing all output (stdout + stderr) to both terminal and *log_path*.
+
+    Uses ``os.read()`` on the pipe fd for real-time, unbuffered output so that
+    progress bars and partial lines display correctly.
+
+    Returns the process exit code.
+    """
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    with open(log_path, "wb") as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            while True:
+                data = os.read(proc.stdout.fileno(), 4096)
+                if not data:
+                    break
+                sys.stdout.buffer.write(data)
+                sys.stdout.buffer.flush()
+                log_file.write(data)
+                log_file.flush()
+        except KeyboardInterrupt:
+            proc.terminate()
+        proc.wait()
+    return proc.returncode
+
+
 def save_resolved_config(cfg: dict, results_dir: str) -> str:
     """Persist the fully-resolved config for reproducibility.
 
@@ -63,6 +94,11 @@ def main():
         "--dry-run",
         action="store_true",
         help="Print the resolved config and torchrun command without launching",
+    )
+    parser.add_argument(
+        "--no-log",
+        action="store_true",
+        help="Disable automatic output logging to logs/ directory",
     )
     args = parser.parse_args()
 
@@ -139,7 +175,16 @@ def main():
 
     print(f"Resolved config saved to: {saved_path}")
     print(f"Launching: {' '.join(cmd[:5])} ...")
-    sys.exit(subprocess.call(cmd, env=env))
+
+    if args.no_log:
+        sys.exit(subprocess.call(cmd, env=env))
+    else:
+        config_stem = Path(args.config).stem
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        log_path = os.path.join("logs", f"{config_stem}_{timestamp}.log")
+        print(f"Output log: {log_path}")
+        exit_code = run_with_tee(cmd, env, log_path)
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":

@@ -974,6 +974,10 @@ def main():
             if _gs_pos_reg is not None:
                 wandb_log['gen_smoothap/pos_reg'] = _gs_pos_reg.item()
                 message += f"gen_smoothap/pos_reg: {_gs_pos_reg.item():.4f}, "
+            _gs_triplet = loss_dict.get("_gen_smoothap_triplet_loss")
+            if _gs_triplet is not None:
+                wandb_log['gen_smoothap/triplet_loss'] = _gs_triplet.item()
+                message += f"gen_smoothap/triplet_loss: {_gs_triplet.item():.4f}, "
 
             logger.info(message)
 
