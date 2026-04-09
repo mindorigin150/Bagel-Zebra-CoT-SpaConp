@@ -39,7 +39,6 @@ def run_with_tee(cmd: list, env: dict, log_path: str) -> int:
 
     Returns the process exit code.
     """
-    os.makedirs(os.path.dirname(log_path), exist_ok=True)
     with open(log_path, "wb") as log_file:
         proc = subprocess.Popen(
             cmd,
@@ -62,17 +61,38 @@ def run_with_tee(cmd: list, env: dict, log_path: str) -> int:
     return proc.returncode
 
 
-def save_resolved_config(cfg: dict, results_dir: str) -> str:
-    """Persist the fully-resolved config for reproducibility.
+def create_experiment_dir(config_path: str, cfg: dict) -> str:
+    """Create an experiment directory under ``logs/`` with config and notes template.
 
-    Returns the path where the config was saved.
+    Directory layout::
+
+        logs/{config_stem}_{timestamp}/
+            config.yaml   — resolved config
+            notes.md      — experiment notes template
+            log.txt       — (created later by run_with_tee)
+
+    Returns the experiment directory path.
     """
-    os.makedirs(results_dir, exist_ok=True)
+    config_stem = Path(config_path).stem
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = os.path.join(results_dir, f"resolved_config_{timestamp}.yaml")
-    with open(path, "w") as f:
+    exp_dir = os.path.join("logs", f"{config_stem}_{timestamp}")
+    os.makedirs(exp_dir, exist_ok=True)
+
+    # Save resolved config
+    with open(os.path.join(exp_dir, "config.yaml"), "w") as f:
         yaml.dump(cfg, f, allow_unicode=True, default_flow_style=False)
-    return path
+
+    # Create notes template
+    date_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    with open(os.path.join(exp_dir, "notes.md"), "w") as f:
+        f.write(f"# {config_stem}\n\n")
+        f.write(f"- **日期**: {date_str}\n")
+        f.write(f"- **配置**: {config_path}\n\n")
+        f.write("## 实验目的\n\n\n")
+        f.write("## 观察记录\n\n\n")
+        f.write("## 结果\n\n\n")
+
+    return exp_dir
 
 
 def main():
@@ -95,11 +115,6 @@ def main():
         action="store_true",
         help="Print the resolved config and torchrun command without launching",
     )
-    parser.add_argument(
-        "--no-log",
-        action="store_true",
-        help="Disable automatic output logging to logs/ directory",
-    )
     args = parser.parse_args()
 
     # 1. Load YAML (with inheritance)
@@ -119,11 +134,7 @@ def main():
     # 4. Convert model / data / training sections to CLI args
     cli_args = yaml_to_cli_args(cfg)
 
-    # 5. Save the fully resolved config for reproducibility
-    results_dir = cfg.get("training", {}).get("results_dir", "results/")
-    saved_path = save_resolved_config(cfg, results_dir)
-
-    # 6. Assemble torchrun command
+    # 5. Assemble torchrun command
     cmd = [
         "torchrun",
         f"--nproc_per_node={num_gpus}",
@@ -132,7 +143,7 @@ def main():
         "train/pretrain_unified_navit.py",
     ] + cli_args
 
-    # 7. Set up environment variables
+    # 6. Set up environment variables
     env = os.environ.copy()
     env.setdefault("PYTHONPATH", os.getcwd())
 
@@ -168,23 +179,19 @@ def main():
         print("=" * 60)
         print(" \\\n  ".join(cmd))
         print()
-        print(f"Resolved config saved to: {saved_path}")
         if loss_config:
-            print(f"\nLOSS_CONFIG={json.dumps(loss_config, indent=2)}")
+            print(f"LOSS_CONFIG={json.dumps(loss_config, indent=2)}")
         return
 
-    print(f"Resolved config saved to: {saved_path}")
+    # 7. Create experiment directory with config and notes
+    exp_dir = create_experiment_dir(args.config, cfg)
+    log_path = os.path.join(exp_dir, "log.txt")
+
+    print(f"Experiment dir: {exp_dir}")
     print(f"Launching: {' '.join(cmd[:5])} ...")
 
-    if args.no_log:
-        sys.exit(subprocess.call(cmd, env=env))
-    else:
-        config_stem = Path(args.config).stem
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        log_path = os.path.join("logs", f"{config_stem}_{timestamp}.log")
-        print(f"Output log: {log_path}")
-        exit_code = run_with_tee(cmd, env, log_path)
-        sys.exit(exit_code)
+    exit_code = run_with_tee(cmd, env, log_path)
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":
