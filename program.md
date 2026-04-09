@@ -81,99 +81,115 @@ tmux send-keys -t train "conda activate bagel && cd \$SCRATCH/Bagel-Zebra-CoT-Sp
 tmux send-keys -t train C-c
 ```
 
-## How to modify pos_reg_weight for experiments
+## How to modify hyperparameters for experiments
 
-The config file `configs/experiments/v9/v9.2-objaverse-64views-bagel.yaml` contains:
+配置文件 `configs/experiments/v9/v9.3-objaverse-64views-bagel.yaml` 中包含以下可调超参：
 ```yaml
 loss:
   gen_smoothap:
-    pos_reg_weight: 0.2   # <-- change this value
+    pos_margin: 0.75           # margin-based 正则的激活阈值
+    pos_reg_weight: 0.5        # 正则权重
+    triplet_margin: 0.15       # triplet loss 要求的最小 gap
+    triplet_weight: 1.0        # triplet loss 的权重
 ```
-Edit this single line to set the desired `pos_reg_weight`. The layer ablation configs (v9.2-...-8/16/24.yaml) inherit from this file, so they automatically pick up the change.
 
-## Experiment Plan
+**各超参说明：**
 
-### Phase 1: Find optimal pos_reg_weight (iterative exploration)
+| 超参 | 作用 | 机制 |
+|------|------|------|
+| `pos_margin` | 正则激活阈值 | `pos_reg = relu(pos_margin - pos_sim).mean()`；pos_sim > pos_margin 时梯度为 0，不干预；pos_sim < pos_margin 时产生惩罚推回 |
+| `pos_reg_weight` | 正则权重 | 因为 margin-based 在高 pos_sim 时不激活，可以用较大 weight |
+| `triplet_margin` | 最小 gap 要求 | `triplet_loss = relu(triplet_margin + hardest_neg_sim - pos_sim).mean()`；要求 pos_sim 比最难负样本高出至少 triplet_margin |
+| `triplet_weight` | triplet loss 权重 | 与 ap_loss 同量级，在 SmoothAP 梯度退化的初始阶段提供恒定梯度 |
 
-**Goal**: Find the `pos_reg_weight` value that produces the best training dynamics.
+编辑此文件中对应的值即可。**严禁修改其他代码文件。**
 
-**Method**: You decide which values to try. Run up to **8 rounds** of exploration. Each round:
-1. Pick a `pos_reg_weight` value to test
-2. Edit the value in `v9.2-objaverse-64views-bagel.yaml`
-3. Run training for up to **100 steps** (can stop early at ~50 steps if results are clearly bad)
-4. Analyze the metrics, then decide the next value to try
+## Experiment Plan: Iterative Hyperparameter Tuning (v9.3)
 
-**Evaluation criteria for a GOOD `pos_reg_weight`** (all must hold):
-- `gen_smoothap/ap_loss` is **continuously decreasing** — this is the primary loss, it must keep improving
-- `gen_smoothap/gap` (= pos_sim - neg_sim) is **continuously increasing** — the model is learning to discriminate
-- `gen_smoothap/neg_sim` is **continuously decreasing** — negative pairs are being pushed apart
-- `gen_smoothap/pos_sim` stays **close to 1** (e.g., > 0.8) — positive pairs remain well-matched
-- `gen_smoothap/pos_reg` is **small relative to ap_loss** — the regularization is auxiliary, NOT dominant
+**总目标**：找到一组超参组合，使模型在 3D correspondence 任务上产生最佳训练动态。
 
-**Signs of a BAD `pos_reg_weight`**:
-- **Too large**: `pos_reg` dominates the loss, `ap_loss` stagnates or barely decreases, `gap` stays flat because the model spends all capacity keeping `pos_sim` high instead of learning ranking
-- **Too small** (or 0): `pos_sim` collapses toward 0, both `pos_sim` and `neg_sim` drop to near-zero, features become uninformative even if `ap_loss` decreases
-- **Early stopping signal**: If by step 50, `ap_loss` is flat AND `pos_reg > ap_loss`, kill early — this weight is too large
+**配置文件**：`configs/experiments/v9/v9.3-objaverse-64views-bagel.yaml`
 
-**After exploration**: Record the best value and update `v9.2-objaverse-64views-bagel.yaml` with it.
+**方法**：最多 **15 轮**迭代探索，每轮最多 **150 步**。你根据每轮的训练日志自行决定下一轮的超参调整策略。可在任意轮次判断已达到满意效果后**提前终止**整个实验。
 
-### Phase 2: Layer ablation (100 steps each)
+### 每轮流程
 
-Compare which LLM layer produces the best features for 3D correspondence. Use the optimal `pos_reg_weight` from Phase 1.
+1. 根据上一轮的日志分析，决定本轮要调整哪些超参及其新值
+2. 编辑 `v9.3-objaverse-64views-bagel.yaml` 中的对应超参
+3. 启动训练，运行最多 **150 步**（可提前终止：明显效果差时可在 50-80 步左右 kill）
+4. 收集并分析训练日志中的指标，记录本轮结论
+5. 决定下一步：继续调参 / 提前结束实验
 
-Run 4 experiments **sequentially**, each for **100 steps** then kill.
+### 可调超参及建议范围
 
-| # | Config | Feature source |
-|---|--------|---------------|
-| 1 | `v9.2-objaverse-64views-bagel.yaml` | Last layer (default) |
-| 2 | `v9.2-objaverse-64views-bagel-8.yaml` | Layer 8 |
-| 3 | `v9.2-objaverse-64views-bagel-16.yaml` | Layer 16 |
-| 4 | `v9.2-objaverse-64views-bagel-24.yaml` | Layer 24 |
+| 超参 | 当前默认值 | 建议探索范围 | 说明 |
+|------|-----------|-------------|------|
+| `pos_margin` | 0.75 | 0.5 ~ 0.9 | 过低→正则几乎不激活；过高→始终惩罚，阻碍学习 |
+| `pos_reg_weight` | 0.5 | 0.1 ~ 2.0 | 配合 margin-based 机制，可承受较大值 |
+| `triplet_margin` | 0.15 | 0.05 ~ 0.3 | 过小→triplet loss 迅速归零无贡献；过大→要求过高导致梯度冲突 |
+| `triplet_weight` | 1.0 | 0.1 ~ 5.0 | 与 ap_loss 的相对权重 |
 
-**Evaluation criteria**: Same as Phase 1. The best layer should have the largest `gap`, lowest `ap_loss`, and stable `pos_sim`.
+注意：每轮建议只调 1-2 个超参，保持其他不变，方便归因。
 
-### Phase 3: Full training run (3000 steps)
+### 评估指标与判断标准
 
-After Phase 1 and Phase 2 complete:
-1. Ensure `v9.2-objaverse-64views-bagel.yaml` has the optimal `pos_reg_weight` from Phase 1
-2. Run it (last layer features, optimal pos_reg_weight) for the full **3000 steps**
-3. No need to kill — let it run to completion
-4. Follow the same GPU occupation protocol during loading
+监控以下指标（均在训练日志中打印）：
 
-## Per-Experiment Procedure
+| 指标 | 良好表现 | 异常信号 |
+|------|---------|---------|
+| `gen_smoothap/ap_loss` | 持续下降 | 停滞不动或上升 |
+| `gen_smoothap/gap` (= pos_sim - neg_sim) | 持续增大 | 持平或缩小 |
+| `gen_smoothap/neg_sim` | 持续下降 | 不降甚至上升 |
+| `gen_smoothap/pos_sim` | 保持较高（> 0.8） | 崩塌至 < 0.5 |
+| `gen_smoothap/pos_reg` | 相对于 ap_loss 较小 | 远大于 ap_loss → 正则主导 |
+| `gen_smoothap/triplet_loss` | 逐步下降，最终接近 0 | 始终为 0（margin 太小，无学习信号）或始终很大不收敛（margin 太大） |
 
-For each short experiment:
-1. Ensure `occupy.py` is running in the `occupy` session
-   (`tmux send-keys -t occupy "..." Enter`)
-2. Start training in the `train` session
-   (`tmux send-keys -t train "python launch.py configs/experiments/v9/$CONFIG" Enter`)
-3. Poll the `train` session with `tmux capture-pane -t train -p -S -200` and wait for loss to start printing (~10 min loading)
-4. Once loss appears: stop `occupy.py` (`tmux send-keys -t occupy C-c`), then start `occupy_adaptive.py` in the `occupy` session
-5. Monitor metrics via `tmux capture-pane -t train -p -S -200`; wait until target step or early-stop condition
-6. Stop `occupy_adaptive.py` (`tmux send-keys -t occupy C-c`), immediately start `occupy.py` in the `occupy` session, then kill training (`tmux send-keys -t train C-c`)
-7. Save the training log to `logs/` directory (e.g. `tmux capture-pane -t train -p -S - > logs/<name>.log`)
+**好的超参组合的综合特征**：
+- `ap_loss` 稳步下降，是 total loss 的主要组成
+- `gap` 持续增大，说明模型学会了区分正负样本
+- `triplet_loss` 在初始阶段提供辅助梯度，随着 gap 增大逐步降至 0
+- `pos_reg` 仅在 pos_sim 异常低时介入，正常训练时接近 0
+- `pos_sim` 保持在 0.8 以上
+
+**常见异常模式及对策**：
+- **ap_loss 停滞 + pos_reg 很大**：`pos_reg_weight` 过大或 `pos_margin` 过高 → 降低 weight 或降低 margin
+- **pos_sim 崩塌**：`pos_margin` 过低导致正则来不及激活 → 提高 pos_margin 或 pos_reg_weight
+- **triplet_loss 始终为 0**：`triplet_margin` 太小，gap 已经满足要求 → 若 ap_loss 仍在正常下降则无需调整；若整体不收敛则提高 margin
+- **triplet_loss 居高不下**：`triplet_margin` 过大，模型难以满足 → 降低 margin 或降低 triplet_weight
+- **gap 不增长**：triplet 和 ap_loss 可能在互相拉扯 → 降低 triplet_weight 让 ap_loss 主导
+
+### 提前终止条件
+
+满足以下任一条件时可提前结束整个实验：
+- 已找到一组超参组合，在 150 步内表现出上述「良好表现」的全部特征
+- 经过多轮探索后收敛到一个稳定的超参区间，继续微调已无明显改善
+- 15 轮全部用完
+
+## Per-Round Procedure
+
+每轮迭代的操作流程：
+1. 编辑 `v9.3-objaverse-64views-bagel.yaml` 中的超参
+2. 确保 `occupy.py` 在 `occupy` session 中运行
+3. 在 `train` session 中启动训练：
+   `tmux send-keys -t train "conda activate bagel && cd \$SCRATCH/Bagel-Zebra-CoT-SpaConp && python launch.py configs/experiments/v9/v9.3-objaverse-64views-bagel.yaml" Enter`
+4. 用 `tmux capture-pane -t train -p -S -200` 轮询，等待 loss 开始打印（~10 min 加载时间）
+5. loss 出现后：停止 `occupy.py`，启动 `occupy_adaptive.py`
+6. 持续监控指标，直到达到目标步数（最多 150 步）或触发提前终止条件
+7. 停止 `occupy_adaptive.py` → 立即启动 `occupy.py` → 再 kill training
+8. 训练日志由 `launch.py` 自动保存到 `logs/` 目录（无需手动 capture）
 
 ## Log Recording
 
-Save all experiment logs to `logs/`. Use descriptive filenames, e.g.:
-```
-logs/
-  # Phase 1: pos_reg_weight exploration
-  phase1-reg0.1-100steps.log
-  phase1-reg0.05-50steps-early-stop.log
-  ...
+训练日志由 `launch.py` 自动保存到 `logs/` 目录（带时间戳）。
 
-  # Phase 2: layer ablation
-  phase2-last-layer-100steps.log
-  phase2-layer8-100steps.log
-  phase2-layer16-100steps.log
-  phase2-layer24-100steps.log
-
-  # Phase 3: full run
-  phase3-full-3000steps.log
+每轮结束后，在 `logs/summary.md` 中追加本轮记录，格式：
+```markdown
+### Round N
+- **超参**: pos_margin=X, pos_reg_weight=X, triplet_margin=X, triplet_weight=X
+- **步数**: 实际运行步数
+- **关键指标** (最终值): ap_loss=X, gap=X, pos_sim=X, neg_sim=X, pos_reg=X, triplet_loss=X
+- **观察**: 一句话总结本轮训练动态
+- **下一步**: 下一轮计划调整什么 / 或决定终止实验
 ```
 
-At the end of each Phase, write a summary to `logs/summary.md` recording:
-- Which values/configs were tested and their key metrics
-- Which was selected as best and why
-- Any decisions made for subsequent phases
+实验全部结束后，在 summary 末尾写一段**最终结论**，记录最佳超参组合及理由。
