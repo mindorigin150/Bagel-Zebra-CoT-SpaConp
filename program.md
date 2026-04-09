@@ -187,7 +187,7 @@ loss:
 ### Round N
 - **超参**: pos_margin=X, pos_reg_weight=X, triplet_margin=X, triplet_weight=X
 - **步数**: 实际运行步数
-- **关键指标** (最终值): ap_loss=X, gap=X, pos_sim=X, neg_sim=X, pos_reg=X, triplet_loss=X
+- **关键指标** (最终值): ap_loss=X, gap=X, pos_sim=X, neg_sim =X, pos_reg=X, triplet_loss=X
 - **观察**: 一句话总结本轮训练动态
 - **下一步**: 下一轮计划调整什么 / 或决定终止实验
 ```
