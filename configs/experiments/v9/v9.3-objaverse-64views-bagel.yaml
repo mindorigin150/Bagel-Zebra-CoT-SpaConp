@@ -1,0 +1,32 @@
+__base__: "v9.2-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    v9.3: 在 v9.2 基础上加入 triplet auxiliary loss + margin-based pos_reg。
+    Triplet loss 在初始阶段提供与温度无关的恒定梯度来启动特征学习；
+    Margin-based pos_reg 在 pos_sim 过低时自动激活，防止特征崩塌。
+  tags: ["co3d", "v9.3", "objaverse-pretrain", "gen_smoothap", "triplet", "bagel"]
+
+training:
+  checkpoint_dir: "results/checkpoints_v9.3-objaverse-64views-bagel"
+  wandb_name: "bagel_v9.3-objaverse-64views-bagel"
+
+loss:
+  gen_smoothap:
+    # --- Margin-based positive regularization ---
+    # 原始 pos_reg = mean(1 - pos_sim)，无论 pos_sim 多高都施加惩罚，
+    # 导致 weight 太大→阻止学习，太小→无法阻止崩塌。
+    # 改为 pos_reg = relu(pos_margin - pos_sim).mean()：
+    #   pos_sim > pos_margin 时：梯度为 0，不干预，允许模型自由学习
+    #   pos_sim < pos_margin 时：产生惩罚，推 pos_sim 回升
+    pos_margin: 0.75           # 低于此阈值才激活正则（初始 pos_sim≈0.94，留出学习空间）
+    pos_reg_weight: 0.5       # 因为 margin-based 在高 pos_sim 时不激活，可以用较大 weight
+
+    # --- Triplet auxiliary loss ---
+    # triplet_loss = relu(triplet_margin + hardest_neg_sim - pos_sim).mean()
+    # 要求 pos_sim 比最难负样本至少高出 triplet_margin。
+    # 优势：梯度恒定（±1），不受 temperature 影响，在 SmoothAP 梯度退化的
+    # 初始阶段（pos_sim ≈ neg_sim ≈ 0.94）仍能提供正确的学习信号。
+    # 当 gap > triplet_margin 后自动关闭（loss=0），不影响后续精细排序。
+    triplet_margin: 0.15       # 要求的最小 gap（初始 gap≈0.005，产生清晰学习信号）
+    triplet_weight: 1.0       # triplet loss 的权重，与 ap_loss 同量级
