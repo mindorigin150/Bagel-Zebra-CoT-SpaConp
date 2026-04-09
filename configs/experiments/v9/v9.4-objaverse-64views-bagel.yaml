@@ -1,0 +1,32 @@
+__base__: "v9.2-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    v9.4: 用 InfoNCE 替代 v9.3 的 triplet loss。保留 margin-based pos_reg 作安全网。
+    InfoNCE 同时利用所有负样本（按 softmax 加权），在 pos_sim ≈ neg_sim 的
+    初始状态下仍能提供强梯度信号，解决 triplet 的"打地鼠"问题。
+  tags: ["co3d", "v9.4", "objaverse-pretrain", "gen_smoothap", "infonce", "bagel"]
+
+training:
+  checkpoint_dir: "results/checkpoints_v9.4-objaverse-64views-bagel"
+  wandb_name: "bagel_v9.4-objaverse-64views-bagel"
+
+loss:
+  gen_smoothap:
+    # --- Margin-based positive regularization（保留作安全网） ---
+    # pos_reg = relu(pos_margin - pos_sim).mean()
+    #   pos_sim > pos_margin 时：梯度为 0，不干预
+    #   pos_sim < pos_margin 时：产生惩罚，防止崩塌
+    pos_margin: 0.75
+    pos_reg_weight: 0.5
+
+    # --- InfoNCE auxiliary loss（替代 triplet） ---
+    # InfoNCE = -log( exp(pos_sim/τ) / (exp(pos_sim/τ) + Σ exp(neg_sim_i/τ)) )
+    # 本质是 softmax 分类：在 1 正 + N 负中把正样本分类正确。
+    # 梯度性质：
+    #   对 pos_sim：梯度 ≈ -1/τ（恒定强信号，推高正样本相似度）
+    #   对每个 neg_sim_i：梯度 ∝ softmax_weight（越难的负样本得到越大梯度）
+    # 与 SmoothAP 互补：InfoNCE 负责 bootstrap 特征区分度，SmoothAP 负责精细排序。
+    infonce_temp: 0.1          # InfoNCE 温度（独立于 SmoothAP 温度）
+                               # 0.1：梯度 ≈ 10/pair，足够强但不会过于尖锐
+    infonce_weight: 1.0        # InfoNCE 权重，与 ap_loss 同量级

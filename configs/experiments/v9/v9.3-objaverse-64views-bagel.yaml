@@ -29,4 +29,4 @@ loss:
     # 初始阶段（pos_sim ≈ neg_sim ≈ 0.94）仍能提供正确的学习信号。
     # 当 gap > triplet_margin 后自动关闭（loss=0），不影响后续精细排序。
     triplet_margin: 0.15       # 要求的最小 gap（初始 gap≈0.005，产生清晰学习信号）
-    triplet_weight: 1.0       # triplet loss 的权重，与 ap_loss 同量级
+    triplet_weight: 0.01      # 极低权重，避免上推梯度导致崩塌，让 SmoothAP 主导
