@@ -982,10 +982,6 @@ def main():
             if _gs_infonce is not None:
                 wandb_log['gen_smoothap/infonce_loss'] = _gs_infonce.item()
                 message += f"gen_smoothap/infonce_loss: {_gs_infonce.item():.4f}, "
-            _gs_infonce_ew = loss_dict.get("_gen_smoothap_infonce_ew")
-            if _gs_infonce_ew is not None:
-                wandb_log['gen_smoothap/infonce_ew'] = _gs_infonce_ew
-                message += f"gen_smoothap/infonce_ew: {_gs_infonce_ew:.4f}, "
 
             logger.info(message)
 

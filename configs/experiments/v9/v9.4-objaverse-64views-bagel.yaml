@@ -29,5 +29,4 @@ loss:
     # 与 SmoothAP 互补：InfoNCE 负责 bootstrap 特征区分度，SmoothAP 负责精细排序。
     infonce_temp: 0.1          # InfoNCE 温度（独立于 SmoothAP 温度）
                                # 0.1：梯度 ≈ 10/pair，足够强但不会过于尖锐
-    infonce_alpha: 1.0         # 自适应权重：infonce 自动对齐到 ap_loss 尺度
-                               # 1.0 = 与 ap_loss 等贡献；实际 weight = alpha * ap/infonce
+    infonce_weight: 0.5        # InfoNCE 固定权重（0.5 = 旧 1.0 太激进导致 pos_sim 崩塌的折中）

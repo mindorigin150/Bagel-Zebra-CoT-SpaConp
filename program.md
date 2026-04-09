@@ -90,7 +90,7 @@ loss:
     pos_margin: 0.75           # margin-based 正则的激活阈值
     pos_reg_weight: 1.0        # 正则权重
     infonce_temp: 0.1          # InfoNCE 温度（独立于 SmoothAP 温度）
-    infonce_alpha: 1.0         # InfoNCE 自适应权重（1.0 = 与 ap_loss 等贡献）
+    infonce_weight: 0.3        # InfoNCE 固定权重
 ```
 
 **各超参说明：**
@@ -100,7 +100,7 @@ loss:
 | `pos_margin` | 正则激活阈值 | `pos_reg = relu(pos_margin - pos_sim).mean()`；pos_sim > pos_margin 时梯度为 0，不干预；pos_sim < pos_margin 时产生惩罚推回 |
 | `pos_reg_weight` | 正则权重 | 因为 margin-based 在高 pos_sim 时不激活，可以用较大 weight |
 | `infonce_temp` | InfoNCE 温度 | 控制 softmax 的尖锐度；越小梯度越尖锐（关注最难负样本），越大越平滑（均匀推开所有负样本） |
-| `infonce_alpha` | InfoNCE 自适应权重 | 自动对齐到 ap_loss 尺度：`effective_weight = alpha * ap_loss / infonce_loss`。1.0 = 等贡献，2.0 = infonce 贡献是 ap_loss 的 2 倍 |
+| `infonce_weight` | InfoNCE 固定权重 | `total = ap_loss + pos_reg_weight * pos_reg + infonce_weight * infonce_loss`。越大 bootstrap 越强但 pos_sim 可能崩塌 |
 
 编辑此文件中对应的值即可。**严禁修改其他代码文件。**
 
@@ -127,7 +127,7 @@ loss:
 | `pos_margin` | 0.75 | 0.5 ~ 0.85 | 过低→正则几乎不激活；过高→始终惩罚，阻碍学习 |
 | `pos_reg_weight` | 1.0 | 0.5 ~ 5.0 | 配合 margin-based 机制，可承受较大值 |
 | `infonce_temp` | 0.1 | 0.05 ~ 0.5 | 过小→梯度尖锐易震荡；过大→梯度太弱 bootstrap 慢 |
-| `infonce_alpha` | 1.0 | 0.3 ~ 3.0 | 自适应权重，1.0 = 与 ap_loss 等贡献；自动对齐尺度，无需关心 loss 绝对值 |
+| `infonce_weight` | 0.3 | 0.1 ~ 1.0 | 过小→bootstrap 太弱，ap_loss 不降；过大→pos_sim 崩塌（1.0 时已观察到崩塌至 0.47） |
 
 注意：每轮建议只调 1-2 个超参，保持其他不变，方便归因。
 
@@ -153,9 +153,9 @@ loss:
 - `pos_sim` 保持在 0.6 以上
 
 **常见异常模式及对策**：
-- **pos_sim 崩塌（< 0.5）**：`infonce_alpha` 太大或 `pos_reg_weight` 太小 → 降低 infonce_alpha 或提高 pos_reg_weight
+- **pos_sim 崩塌（< 0.5）**：`infonce_weight` 太大或 `pos_reg_weight` 太小 → 降低 infonce_weight 或提高 pos_reg_weight
 - **ap_loss 停滞 + pos_reg 很大**：`pos_reg_weight` 过大或 `pos_margin` 过高 → 降低 weight 或降低 margin
-- **gap 不增长**：`infonce_alpha` 太小，bootstrap 力度不足 → 提高 infonce_alpha
+- **gap 不增长**：`infonce_weight` 太小，bootstrap 力度不足 → 提高 infonce_weight
 - **infonce_loss 不动**：`infonce_temp` 太大，softmax 太平滑 → 降低 temp
 - **训练震荡**：`infonce_temp` 太小，梯度太尖锐 → 提高 temp
 
