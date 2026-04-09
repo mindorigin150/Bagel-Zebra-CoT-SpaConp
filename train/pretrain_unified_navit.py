@@ -37,7 +37,6 @@ from train.fsdp_utils import (
     fsdp_ema_setup, fsdp_ema_update,
 )
 import json as _json
-from train.losses.mgda import apply_mgda
 from train.losses.smoothap_loss import compute_temperature as _smoothap_temperature
 
 
@@ -407,10 +406,7 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
     n = 0
     world_size = dist.get_world_size()
 
-    # Disable MGDA during evaluation
-    _eval_cfg = _json.loads(_json.dumps(loss_config))  # deep copy
-    if "mgda" in _eval_cfg:
-        _eval_cfg["mgda"]["enabled"] = False
+    _eval_cfg = loss_config
 
     for _ in range(eval_steps):
         try:
@@ -813,11 +809,7 @@ def main():
             "Please launch via launch.py with a YAML config that includes a 'loss:' section."
         )
     _loss_cfg = _json.loads(_loss_cfg_str)
-    _mgda_cfg = _loss_cfg.get("mgda", {})
-    use_mgda = _mgda_cfg.get("enabled", False)
-    mgda_tasks = _mgda_cfg.get("tasks", []) if use_mgda else []
     logger.info(f"Loss config: {list(_loss_cfg.keys())}")
-    logger.info(f"MGDA config: enabled={use_mgda}, tasks={mgda_tasks}")
 
     # train loop
     best_val_loss = float("inf")
@@ -863,7 +855,6 @@ def main():
 
         # --- Inline loss normalization + weighted sum ---
         loss = torch.tensor(0.0, device=device)
-        grad_losses = {}  # non-detached losses for MGDA active-task check
         loss_log = {}     # detached losses for logging
 
         # CE
@@ -873,7 +864,6 @@ def main():
             _ce_cfg = _step_loss_cfg.get("cross_entropy", {})
             ce_loss = loss_dict["ce"].sum() * world_size / total_ce_tokens
             loss = loss + _ce_cfg.get("weight", 1.0) * ce_loss
-            grad_losses["cross_entropy"] = ce_loss
             loss_log["ce"] = ce_loss.detach()
         else:
             total_ce_tokens = torch.tensor(0, device=device)
@@ -886,7 +876,6 @@ def main():
             _mse_cfg = _step_loss_cfg.get("mse", {})
             mse_loss = loss_dict["mse"].mean(dim=-1).sum() * world_size / total_mse_tokens
             loss = loss + _mse_cfg.get("weight", 1.0) * mse_loss
-            grad_losses["mse"] = mse_loss
             loss_log["mse"] = mse_loss.detach()
         else:
             total_mse_tokens = torch.tensor(0, device=device)
@@ -896,7 +885,6 @@ def main():
         if loss_dict.get("smoothap") is not None:
             _sap_cfg = _step_loss_cfg.get("smoothap", {})
             loss = loss + _sap_cfg.get("weight", 1.0) * loss_dict["smoothap"]
-            grad_losses["smoothap"] = loss_dict["smoothap"]
             loss_log["smoothap"] = loss_dict["smoothap"].detach()
         else:
             loss_log["smoothap"] = torch.tensor(0, device=device)
@@ -905,7 +893,6 @@ def main():
         if loss_dict.get("gen_smoothap") is not None:
             _gs_cfg = _step_loss_cfg.get("gen_smoothap", {})
             loss = loss + _gs_cfg.get("weight", 1.0) * loss_dict["gen_smoothap"]
-            grad_losses["gen_smoothap"] = loss_dict["gen_smoothap"]
             loss_log["gen_smoothap"] = loss_dict["gen_smoothap"].detach()
         else:
             loss_log["gen_smoothap"] = torch.tensor(0, device=device)
@@ -913,14 +900,6 @@ def main():
         # Sim stats from forward (for logging)
         _smoothap_sim_stats = loss_dict.get("_smoothap_sim_stats")
         _gen_smoothap_sim_stats = loss_dict.get("_gen_smoothap_sim_stats")
-
-        # --- MGDA: register hook on branching_state for Pareto-optimal backbone gradient ---
-        branching_state = loss_dict.get("_branching_state")
-        mgda_grads = loss_dict.get("_mgda_grads", {})
-        mgda_alphas = {}
-        mgda_diag = {}
-        if use_mgda and branching_state is not None and branching_state.requires_grad:
-            mgda_alphas, mgda_diag = apply_mgda(grad_losses, branching_state, mgda_tasks, mgda_grads=mgda_grads)
 
         # Replace NaN loss with zero to keep all FSDP ranks in sync.
         # Using `continue` would skip backward/optimizer which contain
@@ -976,22 +955,25 @@ def main():
             message += f"grad_norm/gen_refine_conv: {_gn_gen_refine:.4f}, "
             message += f"grad_norm/llm2vae: {_gn_llm2vae:.4f}, "
 
-            # Similarity stats logging
+            # Similarity stats + loss breakdown logging
             for _ss_name, _ss in [("smoothap", _smoothap_sim_stats),
                                   ("gen_smoothap", _gen_smoothap_sim_stats)]:
                 if _ss is not None:
                     for k, v in _ss.items():
                         wandb_log[f'{_ss_name}/{k}'] = v
                         message += f"{_ss_name}/{k}: {v:.4f}, "
-
-            # MGDA alpha logging
-            if mgda_alphas:
-                for name, alpha in mgda_alphas.items():
-                    wandb_log[f'mgda/alpha_{name}'] = alpha
-                    message += f"mgda/alpha_{name}: {alpha:.4f}, "
-                for k, v in mgda_diag.items():
-                    wandb_log[f'mgda/{k}'] = v
-                    message += f"mgda/{k}: {v:.6f}, "
+                    _gap = _ss['pos_sim'] - _ss['neg_sim']
+                    wandb_log[f'{_ss_name}/gap'] = _gap
+                    message += f"{_ss_name}/gap: {_gap:.4f}, "
+            # Gen-SmoothAP loss breakdown (ap_loss vs pos_reg)
+            _gs_ap_loss = loss_dict.get("_gen_smoothap_ap_loss")
+            _gs_pos_reg = loss_dict.get("_gen_smoothap_pos_reg")
+            if _gs_ap_loss is not None:
+                wandb_log['gen_smoothap/ap_loss'] = _gs_ap_loss.item()
+                message += f"gen_smoothap/ap_loss: {_gs_ap_loss.item():.4f}, "
+            if _gs_pos_reg is not None:
+                wandb_log['gen_smoothap/pos_reg'] = _gs_pos_reg.item()
+                message += f"gen_smoothap/pos_reg: {_gs_pos_reg.item():.4f}, "
 
             logger.info(message)
 

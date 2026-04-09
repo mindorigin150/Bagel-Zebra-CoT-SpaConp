@@ -965,7 +965,8 @@ class Qwen2Model(Qwen2PreTrainedModel):
         packed_position_ids: torch.Tensor,
         packed_und_token_indexes: Optional[torch.LongTensor] = None,
         packed_gen_token_indexes: Optional[torch.LongTensor] = None,
-    ) -> torch.Tensor:
+        intermediate_layer_idx: Optional[int] = None,
+    ):
 
         if self.config.freeze_und:
             packed_sequence[packed_und_token_indexes] = packed_sequence[packed_und_token_indexes].detach()
@@ -986,7 +987,8 @@ class Qwen2Model(Qwen2PreTrainedModel):
                 packed_gen_token_indexes=packed_gen_token_indexes,
             )
 
-        for decoder_layer in self.layers:
+        intermediate_hidden = None
+        for layer_idx, decoder_layer in enumerate(self.layers):
             packed_sequence = decoder_layer(
                 packed_sequence=packed_sequence,
                 sample_lens=sample_lens,
@@ -994,6 +996,8 @@ class Qwen2Model(Qwen2PreTrainedModel):
                 packed_position_embeddings=packed_position_embeddings,
                 **extra_inputs
             )
+            if intermediate_layer_idx is not None and layer_idx == intermediate_layer_idx:
+                intermediate_hidden = packed_sequence
 
         if self.use_moe:
             packed_sequence_ = torch.zeros_like(packed_sequence)
@@ -1001,9 +1005,9 @@ class Qwen2Model(Qwen2PreTrainedModel):
             if self.config.freeze_und:
                 packed_sequence_[packed_und_token_indexes] = packed_sequence_[packed_und_token_indexes].detach()
             packed_sequence_[packed_gen_token_indexes] = self.norm_moe_gen(packed_sequence[packed_gen_token_indexes])
-            return packed_sequence_
+            return packed_sequence_, intermediate_hidden
         else:
-            return self.norm(packed_sequence)
+            return self.norm(packed_sequence), intermediate_hidden
 
     def forward_inference(
         self,
@@ -1119,7 +1123,8 @@ class Qwen2ForCausalLM(Qwen2PreTrainedModel):
         packed_position_ids: torch.Tensor,
         packed_und_token_indexes: Optional[torch.LongTensor] = None,
         packed_gen_token_indexes: Optional[torch.LongTensor] = None,
-    ) -> torch.Tensor:
+        intermediate_layer_idx: Optional[int] = None,
+    ):
 
         outputs = self.model(
             packed_sequence=packed_sequence,
@@ -1128,6 +1133,7 @@ class Qwen2ForCausalLM(Qwen2PreTrainedModel):
             attention_mask=attention_mask,
             packed_und_token_indexes=packed_und_token_indexes,
             packed_gen_token_indexes=packed_gen_token_indexes,
+            intermediate_layer_idx=intermediate_layer_idx,
         )
         return outputs
 

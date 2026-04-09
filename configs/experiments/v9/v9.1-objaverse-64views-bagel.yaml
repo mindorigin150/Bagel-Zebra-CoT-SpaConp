@@ -2,21 +2,19 @@ __base__: "v9-objaverse-64views-bagel.yaml"
 
 meta:
   description: >-
-    v9-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain 3000 个 step , 后面再在此基础上继续 post train
+    v9.1-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain 3000 个 step , 后面再在此基础上继续 post train
     这个版本有 gen_smoothap loss
-  tags: ["co3d", "v9", "objaverse-pretrain", "gen_smoothap", "bagel"]
+    抽取最后一层加 loss
+  tags: ["co3d", "v9.1", "objaverse-pretrain", "gen_smoothap", "bagel"]
 
 training:
   checkpoint_dir: "results/checkpoints_v9.1-objaverse-64views-bagel"
   wandb_name: "bagel_v9.1-objaverse-64views-bagel"
 
 loss:
-  mgda:
-    enabled: true
-    tasks: ["mse", "gen_smoothap", "cross_entropy"]
   gen_smoothap:
     enabled: true
-    weight: 0.1   # fallback weight if MGDA is disabled
+    weight: 0.1
     temperature: 0.1
     temp_schedule: "cosine"
     temp_start: 0.1

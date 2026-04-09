@@ -54,6 +54,7 @@ def compute_smoothap(
     max_pos_per_chunk=128,
     max_neg_per_pos=0,
     hard_neg_mining=False,
+    pos_reg_weight=0.0,
 ):
     """Compute Smooth Average-Precision loss.
 
@@ -87,6 +88,7 @@ def compute_smoothap(
     max_pos = max_pos_per_chunk
 
     all_ap = []
+    all_pos_sim_raw = []  # un-detached pos_sim for regularization gradient
     all_pos_sim_sum = 0.0
     all_pos_count = 0
     all_neg_sim_sum = 0.0
@@ -122,6 +124,14 @@ def compute_smoothap(
         # Free chunk matrices — only sim_rows/dist_rows/neg_mask remain
         del dist_chunk, sim_chunk
 
+        # Collect similarity stats for monitoring
+        if pos_reg_weight > 0:
+            all_pos_sim_raw.append(pos_sim)
+        all_pos_sim_sum += pos_sim.detach().sum().item()
+        all_pos_count += pos_sim.shape[0]
+        all_neg_sim_sum += (sim_rows.detach() * neg_mask.float()).sum().item()
+        all_neg_count += neg_mask.sum().item()
+
         # Sub-sample negatives per positive to keep ranking tractable.
         if max_neg_per_pos > 0:
             n_neg_cols = neg_mask.shape[1]
@@ -155,12 +165,6 @@ def compute_smoothap(
         ap = (ap1 + ap2) / 2
         all_ap.append(ap)
 
-        # Collect similarity stats for monitoring
-        all_pos_sim_sum += pos_sim.detach().sum().item()
-        all_pos_count += pos_sim.shape[0]
-        all_neg_sim_sum += (sim_rows.detach() * neg_mask.float()).sum().item()
-        all_neg_count += neg_mask.sum().item()
-
         del pos_sim, sim_rows, dist_rows, neg_mask
 
     sim_stats = None
@@ -170,8 +174,18 @@ def compute_smoothap(
             'neg_sim': all_neg_sim_sum / max(all_neg_count, 1),
         }
 
+    zero = torch.tensor(0.0, device=desc_1.device, requires_grad=True)
+
     if len(all_ap) == 0:
-        return torch.tensor(0.0, device=desc_1.device, requires_grad=True), sim_stats
+        return zero, zero, sim_stats
 
     all_ap = torch.cat(all_ap, dim=0)
-    return torch.mean(1. - all_ap), sim_stats
+    ap_loss = torch.mean(1. - all_ap)
+
+    # Positive similarity regularization: mean(1 - pos_sim)
+    if len(all_pos_sim_raw) > 0:
+        pos_reg = (1.0 - torch.cat(all_pos_sim_raw)).mean()
+    else:
+        pos_reg = zero
+
+    return ap_loss, pos_reg, sim_stats

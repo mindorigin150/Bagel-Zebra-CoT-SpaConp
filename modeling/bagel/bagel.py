@@ -139,7 +139,7 @@ class Bagel(PreTrainedModel):
         smoothap_pairs: Optional[List[dict]] = None,
         # for generation-side SmoothAP
         gen_smoothap_pairs: Optional[List[dict]] = None,
-        # Loss & MGDA config — controls which losses to compute and MGDA tasks
+        # Loss config — controls which losses to compute
         loss_config: Optional[dict] = None,
     ) -> torch.Tensor:
         """
@@ -183,9 +183,6 @@ class Bagel(PreTrainedModel):
             attention_mask = nested_attention_masks
 
         _loss_cfg = loss_config or {}
-        _mgda_cfg = _loss_cfg.get("mgda", {})
-        _mgda_enabled = _mgda_cfg.get("enabled", False)
-        _mgda_task_names = _mgda_cfg.get("tasks", []) if _mgda_enabled else []
 
         smoothap_loss = None
         smoothap_sim_stats = None
@@ -208,7 +205,7 @@ class Bagel(PreTrainedModel):
                     packed_vit_token_embed, vit_token_seqlens, smoothap_pairs
                 )
                 _sap_cfg = _loss_cfg["smoothap"]
-                smoothap_loss, smoothap_sim_stats = compute_smoothap(
+                _sap_ap, _sap_reg, smoothap_sim_stats = compute_smoothap(
                     _sap_data['desc_1'], _sap_data['desc_2'],
                     _sap_data['pts3d_1'], _sap_data['pts3d_2'],
                     temperature=_sap_cfg.get("temperature", 0.01),
@@ -218,7 +215,9 @@ class Bagel(PreTrainedModel):
                     max_pos_per_chunk=_sap_cfg.get("max_pos_per_chunk", 128),
                     max_neg_per_pos=_sap_cfg.get("max_neg_per_pos", 0),
                     hard_neg_mining=_sap_cfg.get("hard_neg_mining", False),
+                    pos_reg_weight=_sap_cfg.get("pos_reg_weight", 0.0),
                 )
+                smoothap_loss = _sap_ap + _sap_cfg.get("pos_reg_weight", 0.0) * _sap_reg
 
             # === Existing path: connector + pos_embed → packed_sequence ===
             packed_vit_token_embed = self.connector(packed_vit_token_embed)
@@ -254,29 +253,36 @@ class Bagel(PreTrainedModel):
                 packed_gen_token_indexes=packed_vae_token_indexes,
             )
 
-        last_hidden_state = self.language_model(
+        _gs_cfg = _loss_cfg.get("gen_smoothap", {})
+        _intermediate_layer = _gs_cfg.get("intermediate_layer", None)
+
+        last_hidden_state, intermediate_hidden = self.language_model(
             packed_sequence=packed_sequence,
             sample_lens=sample_lens,
             attention_mask=attention_mask,
             packed_position_ids=packed_position_ids,
+            intermediate_layer_idx=_intermediate_layer,
             **extra_inputs,
         )
 
         # === Generation-side SmoothAP: feature extraction + loss ===
         gen_smoothap_loss = None
         gen_smoothap_sim_stats = None
-        _gs_cfg = _loss_cfg.get("gen_smoothap", {})
+        gen_smoothap_ap_loss = None
+        gen_smoothap_pos_reg = None
         _gs_enabled = (self.config.visual_gen and gen_smoothap_pairs is not None
                        and len(gen_smoothap_pairs) > 0
                        and _gs_cfg.get("enabled", False))
         if _gs_enabled:
             from train.losses.smoothap_loss import compute_smoothap
+            # Use intermediate layer features if available, else last hidden state
+            _gs_features = intermediate_hidden if intermediate_hidden is not None else last_hidden_state
             try:
                 _gen_data = self._compute_gen_smoothap(
-                    last_hidden_state, packed_vae_token_indexes,
+                    _gs_features, packed_vae_token_indexes,
                     patchified_vae_latent_shapes, gen_smoothap_pairs,
                 )
-                gen_smoothap_loss, gen_smoothap_sim_stats = compute_smoothap(
+                _gs_ap, _gs_reg, gen_smoothap_sim_stats = compute_smoothap(
                     _gen_data['desc_1'], _gen_data['desc_2'],
                     _gen_data['pts3d_1'], _gen_data['pts3d_2'],
                     temperature=_gs_cfg.get("temperature", 0.01),
@@ -286,7 +292,11 @@ class Bagel(PreTrainedModel):
                     max_pos_per_chunk=_gs_cfg.get("max_pos_per_chunk", 128),
                     max_neg_per_pos=_gs_cfg.get("max_neg_per_pos", 0),
                     hard_neg_mining=_gs_cfg.get("hard_neg_mining", False),
+                    pos_reg_weight=_gs_cfg.get("pos_reg_weight", 0.0),
                 )
+                gen_smoothap_loss = _gs_ap + _gs_cfg.get("pos_reg_weight", 0.0) * _gs_reg
+                gen_smoothap_ap_loss = _gs_ap.detach()
+                gen_smoothap_pos_reg = _gs_reg.detach()
             except RuntimeError as e:
                 print(f"[WARNING] gen_smoothap failed ({e}), skipping for this step")
                 torch.cuda.empty_cache()
@@ -303,57 +313,13 @@ class Bagel(PreTrainedModel):
             packed_ce_preds = self.language_model.lm_head(last_hidden_state[ce_loss_indexes])
             ce = F.cross_entropy(packed_ce_preds, packed_label_ids, reduction="none")
 
-        # === Pre-compute MGDA per-task gradients while FSDP params are live ===
-        # FSDP frees parameter data after forward returns, so autograd.grad
-        # through task heads (lm_head, llm2vae, gen_refine_conv) must run here.
-        # We use a detached branching leaf so the backward stays within the
-        # task heads and never enters the backbone.
-        _mgda_grads = {}
-        if _mgda_task_names and last_hidden_state.requires_grad:
-            mgda_bs = last_hidden_state.detach().requires_grad_(True)
-            with torch.backends.cudnn.flags(enabled=False), \
-                 torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
-
-                if "cross_entropy" in _mgda_task_names and ce is not None:
-                    _preds = self.language_model.lm_head(mgda_bs[ce_loss_indexes])
-                    _loss = F.cross_entropy(_preds, packed_label_ids, reduction="none")
-                    g = torch.autograd.grad(_loss.mean(), mgda_bs)[0]
-                    _mgda_grads["cross_entropy"] = g.flatten().float()
-
-                if "mse" in _mgda_task_names and mse is not None:
-                    _preds = self.llm2vae(mgda_bs[mse_loss_indexes])
-                    _tgt = (noise - packed_latent_clean).detach()
-                    _loss = (_preds - _tgt[has_mse]) ** 2
-                    g = torch.autograd.grad(_loss.mean(), mgda_bs)[0]
-                    _mgda_grads["mse"] = g.flatten().float()
-
-                if "gen_smoothap" in _mgda_task_names and gen_smoothap_loss is not None:
-                    from train.losses.smoothap_loss import compute_smoothap as _compute_smoothap
-                    _gen = self._compute_gen_smoothap(
-                        mgda_bs, packed_vae_token_indexes,
-                        patchified_vae_latent_shapes, gen_smoothap_pairs,
-                    )
-                    _loss, _ = _compute_smoothap(
-                        _gen['desc_1'], _gen['desc_2'],
-                        _gen['pts3d_1'], _gen['pts3d_2'],
-                        temperature=_gs_cfg.get("temperature", 0.01),
-                        pos_thresh=_gs_cfg.get("pos_thresh", 0.005),
-                        neg_thresh=_gs_cfg.get("neg_thresh", 0.1),
-                        chunk_size=_gs_cfg.get("chunk_size", 256),
-                        max_pos_per_chunk=_gs_cfg.get("max_pos_per_chunk", 128),
-                        max_neg_per_pos=_gs_cfg.get("max_neg_per_pos", 0),
-                        hard_neg_mining=_gs_cfg.get("hard_neg_mining", False),
-                    )
-                    g = torch.autograd.grad(_loss, mgda_bs)[0]
-                    _mgda_grads["gen_smoothap"] = g.flatten().float()
-
         return dict(
             mse=mse, ce=ce,
             smoothap=smoothap_loss, gen_smoothap=gen_smoothap_loss,
             _smoothap_sim_stats=smoothap_sim_stats,
             _gen_smoothap_sim_stats=gen_smoothap_sim_stats,
-            _branching_state=last_hidden_state,
-            _mgda_grads=_mgda_grads,
+            _gen_smoothap_ap_loss=gen_smoothap_ap_loss if _gs_enabled else None,
+            _gen_smoothap_pos_reg=gen_smoothap_pos_reg if _gs_enabled else None,
         )
 
     # ------------------------------------------------------------------

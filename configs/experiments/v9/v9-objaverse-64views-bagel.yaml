@@ -32,9 +32,6 @@ training:
   eval_steps: 15
 
 loss:
-  mgda:
-    enabled: true
-    tasks: ["mse", "gen_smoothap", "cross_entropy"]
   gen_smoothap:
     enabled: false
 
