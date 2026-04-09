@@ -1,0 +1,29 @@
+__base__: "v9-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    v9.2-objaverse-64views: 在 objaverse-64views dataset 上进行 pretrain 3000 个 step , 后面再在此基础上继续 post train
+    这个版本有 gen_smoothap loss
+    抽取最后一层加 loss
+  tags: ["co3d", "v9.2", "objaverse-pretrain", "gen_smoothap", "bagel"]
+
+training:
+  checkpoint_dir: "results/checkpoints_v9.2-objaverse-64views-bagel"
+  wandb_name: "bagel_v9.2-objaverse-64views-bagel"
+
+loss:
+  gen_smoothap:
+    enabled: true
+    weight: 0.1
+    temperature: 0.1
+    temp_schedule: "cosine"
+    temp_start: 0.1
+    temp_end: 0.01
+    temp_steps: 3000
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 500
+    hard_neg_mining: true
+    pos_reg_weight: 0.015     # 正则项，限制 pos_sim 接近 1
+

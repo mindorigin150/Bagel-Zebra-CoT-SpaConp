@@ -1,0 +1,14 @@
+__base__: "v9.2-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    v9.2 layer 16: 从 LLM 第 16 层抽取特征加 gen_smoothap loss
+  tags: ["v9.2", "layer_ablation", "layer16"]
+
+training:
+  checkpoint_dir: "results/checkpoints_v9.2-layer16"
+  wandb_name: "bagel_v9.2-layer16"
+
+loss:
+  gen_smoothap:
+    intermediate_layer: 16
