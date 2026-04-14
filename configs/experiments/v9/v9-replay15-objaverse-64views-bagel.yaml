@@ -1,0 +1,22 @@
+__base__: "v9-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    v9-replay15: 在 v9 (pure objaverse cond_gen, MSE only) 基础上混入 15% Bagel replay 数据。
+    生成:理解 = 4:1 → objaverse 0.85 + unified_edit 0.06 + t2i 0.06 + vlm 0.03。
+    目的：隔离 replay 单一变量的效果，不带 SmoothAP / InfoNCE 等 v9.2+ 的 loss 改动，
+    便于和 v9 baseline 直接对比"加 replay 是否能缓解 T2I/VLM/Editing 灾难性遗忘"。
+    依据：Scaling Laws for Forgetting (Kleiman 2024), GeRe 2025 等。
+  tags: ["co3d", "v9-replay", "objaverse-pretrain", "bagel", "replay", "anti-forgetting"]
+
+data:
+  # 切到带 replay 的 data config（4 个数据组：objaverse + edit + t2i + vlm）
+  dataset_config_file: "./data/configs/v9-objaverse-64views-replay15.yaml"
+
+training:
+  # v9 默认 visual_und=false（pure T2I/cond_gen），但本实验有 VLM replay，必须打开理解分支
+  visual_und: true
+  # mixed-objective 训练 EMA 应跟得上 loss 变化；默认 0.9999 → 0.999（10× 更快响应）
+  ema: 0.999
+  checkpoint_dir: "results/checkpoints_v9-replay15-objaverse-64views-bagel"
+  wandb_name: "bagel_v9-replay15-objaverse-64views-bagel"

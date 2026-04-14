@@ -18,7 +18,7 @@ loss:
     #   pos_sim > pos_margin 时：梯度为 0，不干预
     #   pos_sim < pos_margin 时：产生惩罚，防止崩塌
     pos_margin: 0.75
-    pos_reg_weight: 1.0
+    pos_reg_weight: 2.0
 
     # --- InfoNCE auxiliary loss（替代 triplet） ---
     # InfoNCE = -log( exp(pos_sim/τ) / (exp(pos_sim/τ) + Σ exp(neg_sim_i/τ)) )
@@ -29,4 +29,4 @@ loss:
     # 与 SmoothAP 互补：InfoNCE 负责 bootstrap 特征区分度，SmoothAP 负责精细排序。
     infonce_temp: 0.1          # InfoNCE 温度（独立于 SmoothAP 温度）
                                # 0.1：梯度 ≈ 10/pair，足够强但不会过于尖锐
-    infonce_weight: 0.5        # InfoNCE 固定权重（0.5 = 旧 1.0 太激进导致 pos_sim 崩塌的折中）
+    infonce_weight: 0.7        # InfoNCE 固定权重（0.7 更强 bootstrap，配合 pos_reg_weight=2.0 保护 pos_sim）

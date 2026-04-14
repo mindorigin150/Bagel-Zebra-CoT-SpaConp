@@ -85,4 +85,25 @@ DATASET_INFO = {
             'data_dir': '/data1/Bagel-Zebra-CoT-SpaConp/reference/3DCorrEnhance/data/objaverse_renderings',
         },
     },
+    # ------------------------------------------------------------------
+    # v9.5 replay sources (15% total, 生成:理解 = 4:1)
+    # Built via tools/build_{t2i2m,seed_edit,llava_ov_jsonl}_parquet.py
+    # ------------------------------------------------------------------
+    'unified_edit': {
+        'seed_edit': {
+            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/replay_processed/seed_edit',
+            'parquet_info_path': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/replay_processed/seed_edit/parquet_info.json',
+        },
+    },
+    'vlm_sft': {
+        'llava_ov_si': {
+            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/replay_processed/llava_ov_si/images',
+            'jsonl_path': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/replay_processed/llava_ov_si/llava_ov_si.jsonl',
+        },
+    },
+    't2i_pretrain': {
+        'text_to_image_2m': {
+            'data_dir': '/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/replay_processed/text_to_image_2m',
+        },
+    },
 }
