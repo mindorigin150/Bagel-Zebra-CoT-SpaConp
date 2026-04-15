@@ -38,6 +38,13 @@ from train.fsdp_utils import (
 )
 import json as _json
 from train.losses.smoothap_loss import compute_temperature as _smoothap_temperature
+from train.eval_bench import (
+    load_bench_config,
+    populate_ckpt_for_bench,
+    run_external_benchmarks,
+    write_bench_marker,
+    maybe_resume_missing_bench,
+)
 
 
 @dataclass
@@ -811,6 +818,21 @@ def main():
     _loss_cfg = _json.loads(_loss_cfg_str)
     logger.info(f"Loss config: {list(_loss_cfg.keys())}")
 
+    # Bench catch-up: if the last crash happened mid-bench, re-run on the latest
+    # ckpt that lacks .bench_done before we start burning new training steps.
+    _bench_cfg = load_bench_config()
+    if _bench_cfg is not None:
+        if dist.get_rank() == 0:
+            resumed = maybe_resume_missing_bench(
+                checkpoint_dir=training_args.checkpoint_dir,
+                results_root=os.path.join(training_args.results_dir, "bench"),
+                bench_cfg=_bench_cfg,
+                logger=logger,
+            )
+            if resumed and resumed.get("metrics"):
+                wandb.log(resumed["metrics"], step=resumed["step"])
+        dist.barrier()
+
     # train loop
     best_val_loss = float("inf")
     start_time = time()
@@ -1048,6 +1070,28 @@ def main():
                 )
                 dist.barrier()
 
+                # Bench hook on best ckpt
+                if _bench_cfg is not None and _bench_cfg.get("after_best"):
+                    best_ckpt_path = os.path.join(
+                        training_args.checkpoint_dir, "best", f"{curr_step:07d}"
+                    )
+                    if dist.get_rank() == 0:
+                        populate_ckpt_for_bench(
+                            best_ckpt_path, _bench_cfg["base_model_path"], logger=logger,
+                        )
+                        torch.cuda.empty_cache()
+                        bench_metrics = run_external_benchmarks(
+                            ckpt_dir=best_ckpt_path,
+                            step=curr_step,
+                            bench_cfg=_bench_cfg,
+                            results_root=os.path.join(training_args.results_dir, "bench_best"),
+                            logger=logger,
+                        )
+                        if bench_metrics:
+                            wandb.log(bench_metrics, step=curr_step)
+                            write_bench_marker(best_ckpt_path, curr_step, bench_metrics)
+                    dist.barrier()
+
         if curr_step > 0 and curr_step % training_args.save_every == 0:
             if dist.get_rank() == 0:
                 gather_list = [None] * dist.get_world_size()
@@ -1089,6 +1133,28 @@ def main():
                     logger.warning(f"Failed to delete old checkpoints: {e}")
 
             dist.barrier()
+
+            # Bench hook on normal save
+            if _bench_cfg is not None and _bench_cfg.get("after_save"):
+                ckpt_path = os.path.join(
+                    training_args.checkpoint_dir, f"{curr_step:07d}"
+                )
+                if dist.get_rank() == 0:
+                    populate_ckpt_for_bench(
+                        ckpt_path, _bench_cfg["base_model_path"], logger=logger,
+                    )
+                    torch.cuda.empty_cache()
+                    bench_metrics = run_external_benchmarks(
+                        ckpt_dir=ckpt_path,
+                        step=curr_step,
+                        bench_cfg=_bench_cfg,
+                        results_root=os.path.join(training_args.results_dir, "bench"),
+                        logger=logger,
+                    )
+                    if bench_metrics:
+                        wandb.log(bench_metrics, step=curr_step)
+                        write_bench_marker(ckpt_path, curr_step, bench_metrics)
+                dist.barrier()
 
         # Check if we should stop training
         if curr_step >= stop_at_step:

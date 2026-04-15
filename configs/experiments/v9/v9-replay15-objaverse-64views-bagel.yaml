@@ -12,6 +12,10 @@ meta:
 data:
   # 切到带 replay 的 data config（4 个数据组：objaverse + edit + t2i + vlm）
   dataset_config_file: "./data/configs/v9-objaverse-64views-replay15.yaml"
+  expected_num_tokens: 72000
+  max_num_tokens: 76000
+  max_num_tokens_per_sample: 72000
+  prefer_buffer_before: 28000
 
 training:
   # v9 默认 visual_und=false（pure T2I/cond_gen），但本实验有 VLM replay，必须打开理解分支
@@ -20,3 +24,22 @@ training:
   ema: 0.999
   checkpoint_dir: "results/checkpoints_v9-replay15-objaverse-64views-bagel"
   wandb_name: "bagel_v9-replay15-objaverse-64views-bagel"
+  save_every: 500
+
+
+bench:
+  enabled: true
+  after_save: true                # 普通 save_every 后触发
+  after_best: false               # best ckpt 保存后触发
+  resume_missing: true            # resume 时补跑最新缺 bench 的 ckpt
+  repo_path: "/scratch/by2593/Spatial-Consistency-Bench"
+  base_model_path: "/scratch/by2593/models/BAGEL-7B-MoT"   # 用于 symlink
+  model_config: "config/model/bagel_easi.yaml"             # 相对 repo_path
+  timeout_sec: 3600
+  extra_args: ""                  # 透传到 run_benchmark.py 的额外 flag
+  tasks:
+    - {name: "spatial_consistency", yaml: "config/spatial_consistency/spatial_consistency_qa.yaml"}
+    - {name: "mindcube", yaml: "config/mindcube/tasks_mindcube_tinybench_qa_easi.yaml"}
+    - {name: "mmsi_bench", yaml: "config/mmsi/tasks_mmsi_qa.yaml"}
+    - {name: "crosspoint", yaml: "config/crosspoint/tasks_crosspoint_relative_1_qa.yaml"}
+    - {name: "mmbench", yaml: "config/mmbench/tasks_mmbench_v1_0_dev_en_qa.yaml"}

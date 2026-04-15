@@ -156,6 +156,12 @@ def main():
     if loss_config:
         env["LOSS_CONFIG"] = json.dumps(loss_config)
 
+    # Pass bench config (nested list of tasks) the same way; HfArgumentParser
+    # cannot round-trip List[Dict] via CLI flags.
+    bench_config = cfg.get("bench")
+    if bench_config:
+        env["BENCH_CONFIG"] = json.dumps(bench_config)
+
     # Generate wandb_name with timestamp if not overridden
     training_cfg = cfg.get("training", {})
     wandb_name = training_cfg.get("wandb_name")
@@ -181,6 +187,8 @@ def main():
         print()
         if loss_config:
             print(f"LOSS_CONFIG={json.dumps(loss_config, indent=2)}")
+        if bench_config:
+            print(f"BENCH_CONFIG={json.dumps(bench_config, indent=2)}")
         return
 
     # 7. Create experiment directory with config and notes

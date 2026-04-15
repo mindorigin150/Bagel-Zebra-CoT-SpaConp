@@ -66,3 +66,21 @@ distributed:
   num_gpus: 8
   num_nodes: 1
   master_port: 29500
+
+bench:
+  enabled: false
+  after_save: true                # 普通 save_every 后触发
+  after_best: false               # best ckpt 保存后触发
+  resume_missing: true            # resume 时补跑最新缺 bench 的 ckpt
+  repo_path: "/scratch/by2593/Spatial-Consistency-Bench"
+  base_model_path: "/scratch/by2593/models/BAGEL-7B-MoT"   # 用于 symlink
+  model_config: "config/model/bagel_easi.yaml"             # 相对 repo_path
+  timeout_sec: 3600
+  extra_args: ""                  # 透传到 run_benchmark.py 的额外 flag
+  tasks: []
+  # 示例（在实验 config 里覆盖 / 启用时填具体 yaml 文件名）：
+  # - {name: "spatial_consistency", yaml: "config/spatial_consistency/spatial_consistency_qa.yaml"}
+  # - {name: "mindcube", yaml: "config/mindcube/tasks_mindcube_tinybench_qa_easi.yaml"}
+  # - {name: "mmsi_bench", yaml: "config/mmsi/tasks_mmsi_qa.yaml"}
+  # - {name: "crosspoint", yaml: "config/crosspoint/tasks_crosspoint_relative_1_qa.yaml"}
+  # - {name: "mmbench", yaml: "config/mmbench/tasks_mmbench_v1_0_dev_en_qa.yaml"}
