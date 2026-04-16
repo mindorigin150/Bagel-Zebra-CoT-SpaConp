@@ -77,10 +77,12 @@ class Bagel(PreTrainedModel):
             self.vae2llm = nn.Linear(self.patch_latent_dim, self.hidden_size)
             self.llm2vae = nn.Linear(self.hidden_size, self.patch_latent_dim)
             self.latent_pos_embed = PositionEmbedding(self.max_latent_size, self.hidden_size)
-            # Bottleneck conv for generation-side SmoothAP
+            # Generation-side SmoothAP is defined on the denoised clean estimate
+            # \hat{z}_0 rather than raw LLM hidden states. This projector refines
+            # latent-grid features after reconstructing \hat{z}_0 = z_t - t * v.
             self.gen_smoothap_dim = getattr(config, 'gen_smoothap_dim', 256)
             self.gen_refine_conv = nn.Sequential(
-                nn.Conv2d(self.hidden_size, self.gen_smoothap_dim, kernel_size=1),
+                nn.Conv2d(self.patch_latent_dim, self.gen_smoothap_dim, kernel_size=1),
                 nn.GELU(),
                 nn.Conv2d(self.gen_smoothap_dim, self.gen_smoothap_dim, kernel_size=3, stride=1, padding=1),
             )
@@ -241,11 +243,17 @@ class Bagel(PreTrainedModel):
             noise = torch.randn_like(packed_latent_clean)
             packed_timesteps = torch.sigmoid(packed_timesteps)
             packed_timesteps = self.timestep_shift * packed_timesteps / (1 + (self.timestep_shift - 1) * packed_timesteps)
-            packed_latent = (1 - packed_timesteps[:, None]) * packed_latent_clean + packed_timesteps[:, None] * noise
+            # z_t is the noisy latent sample used by flow matching.
+            packed_noisy_latent = (
+                (1 - packed_timesteps[:, None]) * packed_latent_clean
+                + packed_timesteps[:, None] * noise
+            )
             packed_timestep_embeds = self.time_embedder(packed_timesteps)
             latent_token_pos_emb = self.latent_pos_embed(packed_latent_position_ids)
-            packed_latent = self.vae2llm(packed_latent) + packed_timestep_embeds + latent_token_pos_emb
-            packed_sequence[packed_vae_token_indexes] = packed_latent
+            packed_latent_inputs = (
+                self.vae2llm(packed_noisy_latent) + packed_timestep_embeds + latent_token_pos_emb
+            )
+            packed_sequence[packed_vae_token_indexes] = packed_latent_inputs
 
         extra_inputs = {}
         if self.use_moe:
@@ -258,7 +266,10 @@ class Bagel(PreTrainedModel):
             )
 
         _gs_cfg = _loss_cfg.get("gen_smoothap", {})
-        _intermediate_layer = _gs_cfg.get("intermediate_layer", None)
+        # Legacy configs may still set ``intermediate_layer`` from the old
+        # hidden-state implementation. It is intentionally ignored now because
+        # generation-side geometry supervision is applied on \hat{z}_0.
+        _intermediate_layer = None
 
         last_hidden_state, intermediate_hidden = self.language_model(
             packed_sequence=packed_sequence,
@@ -269,7 +280,7 @@ class Bagel(PreTrainedModel):
             **extra_inputs,
         )
 
-        # === Generation-side SmoothAP: feature extraction + loss ===
+        # === Generation-side SmoothAP on denoised latent \hat{z}_0 ===
         gen_smoothap_loss = None
         gen_smoothap_sim_stats = None
         gen_smoothap_ap_loss = None
@@ -280,12 +291,15 @@ class Bagel(PreTrainedModel):
                        and _gs_cfg.get("enabled", False))
         if _gs_enabled:
             from train.losses.smoothap_loss import compute_smoothap
-            # Use intermediate layer features if available, else last hidden state
-            _gs_features = intermediate_hidden if intermediate_hidden is not None else last_hidden_state
             try:
+                # Recover per-token velocity predictions at all VAE positions.
+                packed_flow_preds = self.llm2vae(last_hidden_state[packed_vae_token_indexes])
+                # Geometry supervision should target the model's clean prediction
+                # \hat{z}_0 instead of raw velocity or noisy hidden states. This
+                # avoids entangling geometric structure with the sampled noise.
+                packed_hat_z0 = packed_noisy_latent - packed_timesteps[:, None] * packed_flow_preds
                 _gen_data = self._compute_gen_smoothap(
-                    _gs_features, packed_vae_token_indexes,
-                    patchified_vae_latent_shapes, gen_smoothap_pairs,
+                    packed_hat_z0, patchified_vae_latent_shapes, gen_smoothap_pairs,
                 )
                 _gs_ap, _gs_reg, _gs_infonce, gen_smoothap_sim_stats = compute_smoothap(
                     _gen_data['desc_1'], _gen_data['desc_2'],
@@ -390,23 +404,22 @@ class Bagel(PreTrainedModel):
     # ------------------------------------------------------------------
     # Generation-side SmoothAP helper
     # ------------------------------------------------------------------
-    def _compute_gen_smoothap(self, last_hidden_state, packed_vae_token_indexes,
-                              patchified_vae_latent_shapes, gen_smoothap_pairs):
-        """Extract per-keypoint descriptors from LLM hidden states at VAE positions.
+    def _compute_gen_smoothap(self, packed_hat_z0, patchified_vae_latent_shapes, gen_smoothap_pairs):
+        """Extract per-keypoint descriptors from the denoised latent estimate.
 
         Supports N-view groups: for each group, compute descriptors once per
         view via ``gen_refine_conv`` + bilinear interpolation, then enumerate
         all C(N,2) pairs.
+
+        ``packed_hat_z0`` is the clean estimate reconstructed from flow
+        predictions, not the raw hidden state at VAE positions.
         """
         from .interpolate_features import interpolate_features
         from itertools import combinations
 
-        # Extract VAE-position hidden states
-        vae_hidden = last_hidden_state[packed_vae_token_indexes]  # (N_total, hidden_size)
-
         # Split by image using latent shapes
         seqlens = [h * w for h, w in patchified_vae_latent_shapes]
-        features_per_image = vae_hidden.split(seqlens)
+        features_per_image = packed_hat_z0.split(seqlens)
 
         results = []
         for group in gen_smoothap_pairs:
@@ -416,7 +429,8 @@ class Bagel(PreTrainedModel):
             pts2d_list = group['pts2d_list']
             pts3d_list = group['pts3d_list']
 
-            # Pre-compute descriptor for each view (only N gen_refine_conv calls)
+            # Pre-compute descriptor for each view (only N gen_refine_conv calls).
+            # Each descriptor map now comes from denoised VAE latent tokens.
             descs = []
             for v in range(N):
                 idx = indices[v]

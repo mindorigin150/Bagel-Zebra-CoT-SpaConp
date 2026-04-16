@@ -1,0 +1,22 @@
+objaverse_cond_gen:
+  dataset_names:
+  - objaverse_100k
+  num_used_data: 100
+  num_cond_views: 1
+  num_gen_views: 2
+  chain_prob: 0.0
+  num_keypoints: 3000
+  poses_path: "datasets/objaverse-1.0-renderings/obj_poses.npy"
+  obj_list_path: "datasets/objaverse-1.0-renderings/debug_100.txt"
+  tar_dir: "datasets/objaverse-1.0-renderings/objaverse-1.0-renderings-100k"
+  pose_sampling: "greedy"
+  weight: 1.0
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512

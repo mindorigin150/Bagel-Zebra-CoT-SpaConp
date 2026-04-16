@@ -10,7 +10,8 @@ This enables the SmoothAP gradient to flow through::
 
     gen_smoothap_loss
       -> gen_refine_conv
-      -> last_hidden_state[vae_positions]
+      -> hat_z0
+      -> llm2vae(last_hidden_state[vae_positions])
       -> LLM layers
       -> vae2llm / time_embedder
 """

@@ -4,7 +4,7 @@ Input: M condition views (vit_image, loss=0) + target camera poses
 Output: N generated views (vae_image, loss=1 with MSE)
 
 - M condition views → ViT → refine_conv → smoothap_data (among M views)
-- N generated views → LLM hidden → gen_refine_conv → gen_smoothap_data (among N views)
+- N generated views → denoised VAE latent ``hat_z0`` → gen_refine_conv → gen_smoothap_data (among N views)
 - Camera poses described via natural-language text (no model change needed)
 
 Data layout (on disk)::
