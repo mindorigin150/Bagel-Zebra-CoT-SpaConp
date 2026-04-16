@@ -38,12 +38,12 @@ distributed:
 loss:
   gen_smoothap:
     enabled: true
-    weight: 0.2
+    weight: 0.1
 
     temperature: 0.1
     temp_schedule: "cosine"
-    temp_start: 0.1
-    temp_end: 0.05
+    temp_start: 0.05
+    temp_end: 0.01
     temp_steps: 200
 
     pos_thresh: 0.005
@@ -58,7 +58,7 @@ loss:
     pos_reg_weight: 0.5
 
     infonce_temp: 0.1
-    infonce_weight: 0.7
+    infonce_weight: 0.1
 
 
 debug_eval:
