@@ -1,0 +1,80 @@
+__base__: "v9-replay15-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    Debug overfit config based on the replay15 training setup, but with replay
+    disabled at the data level. Uses a single objaverse object with fixed
+    1 condition view + 2 generation views. Packed batches should flush after
+    the first raw sample.
+  tags: ["debug", "objaverse", "1sample", "bagel", "replay-base", "no-replay"]
+
+model:
+  gen_descriptor_head_type: "conv"
+  gen_descriptor_num_heads: 8
+  gen_descriptor_num_blocks: 1
+  gen_descriptor_mlp_ratio: 2.0
+
+data:
+  dataset_config_file: "./data/configs/v9-objaverse-debug-1sample.yaml"
+  expected_num_tokens: 1000
+  max_num_tokens: 5000
+  max_num_tokens_per_sample: 5000
+  prefer_buffer_before: 0
+  val_split_ratio: 0.0
+  num_workers: 1
+
+training:
+  warmup_steps: 10
+  total_steps: 200
+  save_every: 200
+  auto_resume: false
+  checkpoint_dir: "results/checkpoints_v9-replay15-objaverse-debug-1sample-bagel"
+  wandb_name: "bagel_v9-replay15-objaverse-debug-1sample-bagel"
+  num_shard: 1
+  eval_every: 0
+  enable_ema: false
+  freeze_llm: true
+
+bench:
+  enabled: false
+
+distributed:
+  num_gpus: 1
+
+loss:
+  gen_smoothap:
+    enabled: true
+    weight: 0.1
+
+    temperature: 0.1
+    temp_schedule: "cosine"
+    temp_start: 0.05
+    temp_end: 0.01
+    temp_steps: 200
+
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+
+    chunk_size: 256
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 128
+    hard_neg_mining: true
+
+    pos_margin: 0.75
+    pos_reg_weight: 0.5
+
+    infonce_temp: 0.1
+    infonce_weight: 0.1
+
+
+debug_eval:
+  enabled: true
+  every: 10
+  data_seed: 42
+  seed: 1234
+  fixed_object_index: 0
+  fixed_cond_pose_indices: [0]
+  fixed_gen_pose_indices: [8, 16]
+  fixed_ref_index: 0
+  fixed_keypoint_seed: 0
+  fixed_packed_timestep: 0.0
