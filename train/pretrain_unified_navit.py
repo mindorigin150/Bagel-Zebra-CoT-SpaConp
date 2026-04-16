@@ -486,6 +486,95 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
     return val_log, val_total_loss, val_iter
 
 
+@torch.no_grad()
+def evaluate_fixed_sample(fsdp_model, fixed_iter, fixed_loader, vae_model,
+                          training_args, loss_config, device):
+    """Run one deterministic debug-eval batch and return scalar metrics."""
+    world_size = dist.get_world_size()
+
+    try:
+        data = next(fixed_iter)
+    except StopIteration:
+        fixed_iter = iter(fixed_loader)
+        data = next(fixed_iter)
+
+    data = data.cuda(device).to_dict()
+    ce_loss_weights = data.pop('ce_loss_weights', None)
+    smoothap_pairs = data.pop('smoothap_pairs', None)
+    gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
+    data.pop('packed_pose_indexes', None)
+    data.pop('packed_pose_tensors', None)
+    data.pop('batch_data_indexes', None)
+
+    with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
+        if training_args.visual_gen:
+            data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
+        loss_dict = fsdp_model(
+            **data,
+            smoothap_pairs=smoothap_pairs,
+            gen_smoothap_pairs=gen_smoothap_pairs,
+            loss_config=loss_config,
+        )
+
+    fixed_log = {}
+    total_loss = torch.tensor(0.0, device=device)
+
+    if loss_dict["ce"] is not None:
+        total_ce_tokens = torch.tensor(len(data['ce_loss_indexes']), device=device)
+        dist.all_reduce(total_ce_tokens, op=dist.ReduceOp.SUM)
+        ce_loss = loss_dict["ce"].sum() * world_size / total_ce_tokens
+        total_loss = total_loss + loss_config.get("cross_entropy", {}).get("weight", 1.0) * ce_loss
+        fixed_log["eval_fixed/ce"] = ce_loss
+
+    if loss_dict["mse"] is not None:
+        total_mse_tokens = torch.tensor(len(data['mse_loss_indexes']), device=device)
+        dist.all_reduce(total_mse_tokens, op=dist.ReduceOp.SUM)
+        mse_loss = loss_dict["mse"].mean(dim=-1).sum() * world_size / total_mse_tokens
+        total_loss = total_loss + loss_config.get("mse", {}).get("weight", 1.0) * mse_loss
+        fixed_log["eval_fixed/mse"] = mse_loss
+
+    if loss_dict.get("smoothap") is not None:
+        total_loss = total_loss + loss_config.get("smoothap", {}).get("weight", 1.0) * loss_dict["smoothap"]
+        fixed_log["eval_fixed/smoothap"] = loss_dict["smoothap"]
+
+    if loss_dict.get("gen_smoothap") is not None:
+        total_loss = total_loss + loss_config.get("gen_smoothap", {}).get("weight", 1.0) * loss_dict["gen_smoothap"]
+        fixed_log["eval_fixed/gen_smoothap"] = loss_dict["gen_smoothap"]
+
+    fixed_log["eval_fixed/total_loss"] = total_loss
+
+    _gs_stats = loss_dict.get("_gen_smoothap_sim_stats")
+    if _gs_stats is not None:
+        fixed_log["eval_fixed/gen_smoothap/pos_sim"] = torch.tensor(_gs_stats["pos_sim"], device=device)
+        fixed_log["eval_fixed/gen_smoothap/neg_sim"] = torch.tensor(_gs_stats["neg_sim"], device=device)
+        if "hardest_neg_sim" in _gs_stats:
+            fixed_log["eval_fixed/gen_smoothap/hardest_neg_sim"] = torch.tensor(_gs_stats["hardest_neg_sim"], device=device)
+            fixed_log["eval_fixed/gen_smoothap/hardest_gap"] = torch.tensor(
+                _gs_stats["pos_sim"] - _gs_stats["hardest_neg_sim"], device=device
+            )
+        fixed_log["eval_fixed/gen_smoothap/gap"] = torch.tensor(
+            _gs_stats["pos_sim"] - _gs_stats["neg_sim"], device=device
+        )
+
+    _gs_ap = loss_dict.get("_gen_smoothap_ap_loss")
+    if _gs_ap is not None:
+        fixed_log["eval_fixed/gen_smoothap/ap_loss"] = _gs_ap
+    _gs_pos_reg = loss_dict.get("_gen_smoothap_pos_reg")
+    if _gs_pos_reg is not None:
+        fixed_log["eval_fixed/gen_smoothap/pos_reg"] = _gs_pos_reg
+    _gs_infonce = loss_dict.get("_gen_smoothap_infonce_loss")
+    if _gs_infonce is not None:
+        fixed_log["eval_fixed/gen_smoothap/infonce_loss"] = _gs_infonce
+
+    reduced_log = {}
+    for key, value in fixed_log.items():
+        avg = value.detach().float()
+        dist.all_reduce(avg, op=dist.ReduceOp.SUM)
+        reduced_log[key] = avg.item() / world_size
+
+    return reduced_log, fixed_iter
+
+
 def main():
     assert torch.cuda.is_available()
     dist.init_process_group("nccl")
@@ -793,6 +882,79 @@ def main():
         val_loader = None
         val_iter = None
 
+    # Setup deterministic fixed-eval DataLoader for debug runs.
+    _debug_eval_cfg_str = os.environ.get("DEBUG_EVAL_CONFIG", "")
+    _debug_eval_cfg = _json.loads(_debug_eval_cfg_str) if _debug_eval_cfg_str else {}
+    if _debug_eval_cfg.get("enabled", False) and training_args.visual_gen:
+        with open(data_args.dataset_config_file, "r") as stream:
+            fixed_eval_meta = yaml.safe_load(stream)
+        if "objaverse_cond_gen" not in fixed_eval_meta:
+            logger.warning("DEBUG_EVAL_CONFIG requested, but objaverse_cond_gen is missing from dataset config")
+            fixed_eval_loader = None
+            fixed_eval_iter = None
+        else:
+            fixed_group = deepcopy(fixed_eval_meta["objaverse_cond_gen"])
+            fixed_group["debug_fixed_sample"] = True
+            fixed_group["debug_fixed_object_index"] = _debug_eval_cfg.get("fixed_object_index", 0)
+            if _debug_eval_cfg.get("fixed_cond_pose_indices") is not None:
+                fixed_group["debug_fixed_cond_pose_indices"] = _debug_eval_cfg["fixed_cond_pose_indices"]
+                fixed_group["num_cond_views"] = len(_debug_eval_cfg["fixed_cond_pose_indices"])
+            if _debug_eval_cfg.get("fixed_gen_pose_indices") is not None:
+                fixed_group["debug_fixed_gen_pose_indices"] = _debug_eval_cfg["fixed_gen_pose_indices"]
+                fixed_group["num_gen_views"] = len(_debug_eval_cfg["fixed_gen_pose_indices"])
+            fixed_group["debug_fixed_ref_index"] = _debug_eval_cfg.get("fixed_ref_index", 0)
+            fixed_group["debug_fixed_keypoint_seed"] = _debug_eval_cfg.get("fixed_keypoint_seed", 0)
+            fixed_group["chain_prob"] = 0.0
+            fixed_group["weight"] = 1.0
+            fixed_group["is_mandatory"] = True
+
+            fixed_eval_dataset_config = DataConfig(grouped_datasets={"objaverse_cond_gen": fixed_group})
+            if training_args.visual_und:
+                fixed_eval_dataset_config.vit_patch_size = model_args.vit_patch_size
+                fixed_eval_dataset_config.max_num_patch_per_side = model_args.vit_max_num_patch_per_side
+            if training_args.visual_gen:
+                fixed_eval_dataset_config.vae_image_downsample = vae_image_downsample
+                fixed_eval_dataset_config.max_latent_size = model_args.max_latent_size
+                fixed_eval_dataset_config.text_cond_dropout_prob = model_args.text_cond_dropout_prob
+                fixed_eval_dataset_config.vae_cond_dropout_prob = model_args.vae_cond_dropout_prob
+                fixed_eval_dataset_config.vit_cond_dropout_prob = model_args.vit_cond_dropout_prob
+            fixed_eval_dataset_config.cot_loss_weight = dataset_config.cot_loss_weight
+
+            fixed_eval_dataset = PackedDataset(
+                fixed_eval_dataset_config,
+                tokenizer=tokenizer,
+                special_tokens=new_token_ids,
+                local_rank=dist.get_rank(),
+                world_size=dist.get_world_size(),
+                num_workers=1,
+                expected_num_tokens=1,
+                max_num_tokens_per_sample=data_args.max_num_tokens_per_sample,
+                max_num_tokens=data_args.max_num_tokens,
+                max_buffer_size=1,
+                prefer_buffer_before=0,
+                interpolate_pos=model_args.interpolate_pos,
+                use_flex=training_args.use_flex,
+                data_status=None,
+                split="train",
+                val_split_ratio=0.0,
+            )
+            fixed_eval_dataset.set_epoch(_debug_eval_cfg.get("data_seed", data_args.data_seed))
+            fixed_eval_loader = DataLoader(
+                fixed_eval_dataset,
+                batch_size=1,
+                num_workers=1,
+                pin_memory=True,
+                collate_fn=collate_wrapper(),
+                drop_last=True,
+                prefetch_factor=2,
+                timeout=300,
+            )
+            fixed_eval_iter = iter(fixed_eval_loader)
+            logger.info(f"Debug fixed-eval config: {_debug_eval_cfg}")
+    else:
+        fixed_eval_loader = None
+        fixed_eval_iter = None
+
     # Prepare models for training:
     if training_args.visual_gen:
         vae_model.to(device).eval()
@@ -1024,6 +1186,16 @@ def main():
             if item['dataset_name'] not in data_status.keys():
                 data_status[item['dataset_name']] = {}
             data_status[item['dataset_name']][item['worker_id']] = item['data_indexes']
+
+        if fixed_eval_iter is not None and curr_step % _debug_eval_cfg.get("every", 10) == 0:
+            fixed_log, fixed_eval_iter = evaluate_fixed_sample(
+                fsdp_model, fixed_eval_iter, fixed_eval_loader,
+                vae_model if training_args.visual_gen else None,
+                training_args, _step_loss_cfg, device,
+            )
+            if dist.get_rank() == 0:
+                logger.info(f"(step={curr_step:07d}) FixedEval: {fixed_log}")
+                wandb.log(fixed_log, step=curr_step)
 
         # Validation
         if val_iter is not None and curr_step > 0 and curr_step % training_args.eval_every == 0:

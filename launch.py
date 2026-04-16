@@ -162,6 +162,13 @@ def main():
     if bench_config:
         env["BENCH_CONFIG"] = json.dumps(bench_config)
 
+    # Pass fixed debug-eval config via environment variable; this section is
+    # intentionally kept out of the CLI dataclasses because it is only used by
+    # the training script to build an auxiliary deterministic evaluation loader.
+    debug_eval_config = cfg.get("debug_eval")
+    if debug_eval_config:
+        env["DEBUG_EVAL_CONFIG"] = json.dumps(debug_eval_config)
+
     # Generate wandb_name with timestamp if not overridden
     training_cfg = cfg.get("training", {})
     wandb_name = training_cfg.get("wandb_name")
@@ -189,6 +196,8 @@ def main():
             print(f"LOSS_CONFIG={json.dumps(loss_config, indent=2)}")
         if bench_config:
             print(f"BENCH_CONFIG={json.dumps(bench_config, indent=2)}")
+        if debug_eval_config:
+            print(f"DEBUG_EVAL_CONFIG={json.dumps(debug_eval_config, indent=2)}")
         return
 
     # 7. Create experiment directory with config and notes

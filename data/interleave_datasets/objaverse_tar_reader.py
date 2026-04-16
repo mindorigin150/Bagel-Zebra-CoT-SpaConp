@@ -224,7 +224,7 @@ class TarImageReader:
         self._handle_cache.clear()
 
 
-def load_view_from_tar(reader, obj_name, pose_idx, poses, intrinsic, num_keypoints):
+def load_view_from_tar(reader, obj_name, pose_idx, poses, intrinsic, num_keypoints, rng=None):
     """Load one view (color + depth + mask) from tar, return (PIL, kp2d, kp3d).
 
     Mirrors ``_load_view`` in the dataset classes but reads from tar.
@@ -258,7 +258,10 @@ def load_view_from_tar(reader, obj_name, pose_idx, poses, intrinsic, num_keypoin
     if len(keypoints2d) == 0:
         return None
     replace = len(keypoints2d) < num_keypoints
-    chosen = np.random.choice(len(keypoints2d), num_keypoints, replace=replace)
+    if rng is None:
+        chosen = np.random.choice(len(keypoints2d), num_keypoints, replace=replace)
+    else:
+        chosen = rng.choice(len(keypoints2d), num_keypoints, replace=replace)
     keypoints2d = keypoints2d[chosen].astype(np.float32)
 
     pose = poses[pose_idx]

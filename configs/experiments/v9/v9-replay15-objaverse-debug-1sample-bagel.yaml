@@ -35,6 +35,16 @@ bench:
 distributed:
   num_gpus: 1
 
+debug_eval:
+  enabled: true
+  every: 10
+  data_seed: 42
+  fixed_object_index: 0
+  fixed_cond_pose_indices: [0]
+  fixed_gen_pose_indices: [8, 16]
+  fixed_ref_index: 0
+  fixed_keypoint_seed: 0
+
 loss:
   gen_smoothap:
     enabled: true

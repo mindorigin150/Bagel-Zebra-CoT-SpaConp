@@ -233,6 +233,12 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         obj_list_path="data/10k.txt",
         pose_sampling="reject",
         tar_dir=None,
+        debug_fixed_sample=False,
+        debug_fixed_object_index=0,
+        debug_fixed_cond_pose_indices=None,
+        debug_fixed_gen_pose_indices=None,
+        debug_fixed_ref_index=0,
+        debug_fixed_keypoint_seed=0,
         **kwargs,
     ):
         DistributedIterableDataset.__init__(
@@ -250,11 +256,30 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         self.chain_prob = chain_prob
         self.num_keypoints = num_keypoints
         self.pose_sampling = pose_sampling
+        self.debug_fixed_sample = debug_fixed_sample
+        self.debug_fixed_object_index = int(debug_fixed_object_index)
+        self.debug_fixed_cond_pose_indices = (
+            [int(idx) for idx in debug_fixed_cond_pose_indices]
+            if debug_fixed_cond_pose_indices is not None else None
+        )
+        self.debug_fixed_gen_pose_indices = (
+            [int(idx) for idx in debug_fixed_gen_pose_indices]
+            if debug_fixed_gen_pose_indices is not None else None
+        )
+        self.debug_fixed_ref_index = int(debug_fixed_ref_index)
+        self.debug_fixed_keypoint_seed = int(debug_fixed_keypoint_seed)
         print(f"[ObjaverseCondGen] "
               f"num_cond_views={num_cond_views}, num_gen_views={num_gen_views}, "
               f"max_cond_views={self.max_cond_views}, max_gen_views={self.max_gen_views}, "
               f"randomize_mn={self.randomize_mn}, chain_prob={self.chain_prob}, "
               f"pose_sampling={self.pose_sampling!r}")
+        if self.debug_fixed_sample:
+            print(f"[ObjaverseCondGen] fixed_eval enabled: "
+                  f"object_index={self.debug_fixed_object_index}, "
+                  f"cond_pose_indices={self.debug_fixed_cond_pose_indices}, "
+                  f"gen_pose_indices={self.debug_fixed_gen_pose_indices}, "
+                  f"ref_index={self.debug_fixed_ref_index}, "
+                  f"keypoint_seed={self.debug_fixed_keypoint_seed}")
 
         # Camera intrinsics (Objaverse convention)
         self.intrinsic = np.array([
@@ -306,13 +331,61 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
     # ------------------------------------------------------------------
     # Core: load one view
     # ------------------------------------------------------------------
-    def _load_view(self, obj_name, pose_idx):
+    def _make_view_rng(self, pose_idx):
+        """Return a deterministic RNG for one pose in fixed-sample mode."""
+        if not self.debug_fixed_sample:
+            return None
+        return np.random.RandomState(self.debug_fixed_keypoint_seed + int(pose_idx))
+
+    def _sample_keypoints(self, keypoints2d, rng):
+        """Sample 2-D foreground points, optionally with a deterministic RNG."""
+        replace = len(keypoints2d) < self.num_keypoints
+        if rng is None:
+            chosen = np.random.choice(len(keypoints2d), self.num_keypoints, replace=replace)
+        else:
+            chosen = rng.choice(len(keypoints2d), self.num_keypoints, replace=replace)
+        return keypoints2d[chosen].astype(np.float32)
+
+    def _get_fixed_pose_indices(self):
+        """Return deterministic condition / generation pose indices for fixed eval."""
+        cond_pose_indices = self.debug_fixed_cond_pose_indices
+        gen_pose_indices = self.debug_fixed_gen_pose_indices
+
+        if cond_pose_indices is None:
+            cond_pose_indices = list(range(self.num_cond_views))
+        if gen_pose_indices is None:
+            gen_pose_indices = list(range(self.num_cond_views, self.num_cond_views + self.num_gen_views))
+
+        if len(cond_pose_indices) != self.num_cond_views:
+            raise ValueError(
+                f"debug_fixed_cond_pose_indices expects {self.num_cond_views} entries, "
+                f"got {len(cond_pose_indices)}"
+            )
+        if len(gen_pose_indices) != self.num_gen_views:
+            raise ValueError(
+                f"debug_fixed_gen_pose_indices expects {self.num_gen_views} entries, "
+                f"got {len(gen_pose_indices)}"
+            )
+
+        pose_indices = [*cond_pose_indices, *gen_pose_indices]
+        if len(set(pose_indices)) != len(pose_indices):
+            raise ValueError(f"Fixed pose indices must be unique, got {pose_indices}")
+        if min(pose_indices) < 0 or max(pose_indices) >= self.poses.shape[0]:
+            raise ValueError(f"Fixed pose indices out of range: {pose_indices}")
+        if not (0 <= self.debug_fixed_ref_index < self.num_cond_views):
+            raise ValueError(
+                f"debug_fixed_ref_index must be in [0, {self.num_cond_views - 1}], "
+                f"got {self.debug_fixed_ref_index}"
+            )
+        return np.array(pose_indices, dtype=np.int64)
+
+    def _load_view(self, obj_name, pose_idx, rng=None):
         """Return (PIL image, kp2d, kp3d) for one view, or None on failure."""
         if self.tar_reader is not None:
             from .objaverse_tar_reader import load_view_from_tar
             return load_view_from_tar(
                 self.tar_reader, obj_name, pose_idx,
-                self.poses, self.intrinsic, self.num_keypoints,
+                self.poses, self.intrinsic, self.num_keypoints, rng=rng,
             )
 
         rgb_path = os.path.join(self.data_dir, obj_name, f"color_{pose_idx:06d}.png")
@@ -341,9 +414,7 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         keypoints2d = np.stack(np.where(mask > 0), -1)[:, ::-1]  # (N, 2) x, y
         if len(keypoints2d) == 0:
             return None
-        replace = len(keypoints2d) < self.num_keypoints
-        chosen = np.random.choice(len(keypoints2d), self.num_keypoints, replace=replace)
-        keypoints2d = keypoints2d[chosen].astype(np.float32)
+        keypoints2d = self._sample_keypoints(keypoints2d, rng=rng)
 
         pose = self.poses[pose_idx]
         keypoints3d = _img_coord_2_obj_coord(keypoints2d, depth, self.intrinsic, pose)
@@ -366,7 +437,10 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         sampled uniformly at random each call.
         """
         # --- 1) Determine M, N, mode ---
-        if self.randomize_mn:
+        if self.debug_fixed_sample:
+            M = self.num_cond_views
+            N = self.num_gen_views
+        elif self.randomize_mn:
             M = np.random.randint(1, self.max_cond_views + 1)
             N = np.random.randint(1, self.max_gen_views + 1)
         else:
@@ -374,11 +448,15 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
             N = self.num_gen_views
         Total = M + N
 
-        if M == 1 and N > 1 and np.random.random() < self.chain_prob:
+        if self.debug_fixed_sample:
+            mode = "ref"
+        elif M == 1 and N > 1 and np.random.random() < self.chain_prob:
             mode = "chain"
         else:
             mode = "ref"
 
+        if self.debug_fixed_sample:
+            obj_index = self.debug_fixed_object_index
         obj_name = self.obj_names[obj_index]
         num_poses = self.poses.shape[0]
 
@@ -386,7 +464,9 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
             return {}
 
         # --- 2) Select M+N non-overlapping poses; all pairwise angles ≤ 120° ---
-        if self.pose_sampling == "greedy":
+        if self.debug_fixed_sample:
+            pose_indices = self._get_fixed_pose_indices()
+        elif self.pose_sampling == "greedy":
             first = np.random.randint(num_poses)
             selected = [first]
             candidates = self.valid_neighbors[first].copy()
@@ -425,7 +505,7 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         # --- 3) Load all M+N views ---
         views = []
         for idx in pose_indices:
-            v = self._load_view(obj_name, idx)
+            v = self._load_view(obj_name, idx, rng=self._make_view_rng(idx))
             if v is None:
                 return {}
             views.append(v)  # (PIL, kp2d[K,2], kp3d[K,3])
@@ -492,7 +572,10 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
                     ref_pose = self.poses[gen_pose_indices[j - 1]]
                     ref_label = "the previous view"
             else:  # ref mode
-                ref_k = np.random.randint(M)
+                if self.debug_fixed_sample:
+                    ref_k = self.debug_fixed_ref_index
+                else:
+                    ref_k = np.random.randint(M)
                 ref_pose = self.poses[pose_indices[ref_k]]
                 ref_label = ("the reference view" if M == 1
                              else f"reference view {ref_k + 1}")
@@ -543,7 +626,11 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
     # Iterator
     # ------------------------------------------------------------------
     def __iter__(self):
-        data_paths_per_worker, worker_id = self.get_data_paths_per_worker()
+        if self.debug_fixed_sample:
+            data_paths_per_worker = [self.debug_fixed_object_index]
+            worker_id = 0
+        else:
+            data_paths_per_worker, worker_id = self.get_data_paths_per_worker()
 
         # Sort objects by tar file for sequential I/O (fewer file handle misses)
         if self.tar_reader is not None:
@@ -552,7 +639,9 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
                 key=lambda idx: self.tar_reader.get_tar_index(self.obj_names[idx]),
             )
 
-        if self.data_status is not None:
+        if self.debug_fixed_sample:
+            row_start_id = 0
+        elif self.data_status is not None:
             row_start_id = self.data_status[worker_id] + 1
         else:
             row_start_id = 0
