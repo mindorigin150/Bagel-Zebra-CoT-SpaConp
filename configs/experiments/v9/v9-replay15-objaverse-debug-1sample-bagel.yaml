@@ -59,3 +59,14 @@ loss:
 
     infonce_temp: 0.1
     infonce_weight: 0.7
+
+
+debug_eval:
+  enabled: true
+  every: 10
+  data_seed: 42
+  fixed_object_index: 0
+  fixed_cond_pose_indices: [0]
+  fixed_gen_pose_indices: [8, 16]
+  fixed_ref_index: 0
+  fixed_keypoint_seed: 0
