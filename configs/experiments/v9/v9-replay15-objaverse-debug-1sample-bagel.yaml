@@ -43,7 +43,7 @@ loss:
     temperature: 0.1
     temp_schedule: "cosine"
     temp_start: 0.1
-    temp_end: 0.01
+    temp_end: 0.05
     temp_steps: 200
 
     pos_thresh: 0.005
@@ -51,8 +51,8 @@ loss:
 
     chunk_size: 256
     max_pos_per_chunk: 128
-    max_neg_per_pos: 500
-    hard_neg_mining: true
+    max_neg_per_pos: 128
+    hard_neg_mining: false
 
     pos_margin: 0.75
     pos_reg_weight: 0.5

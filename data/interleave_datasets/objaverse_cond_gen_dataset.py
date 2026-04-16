@@ -583,6 +583,6 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
                     continue
 
             row_start_id = 0
-            print(
-                f"{self.dataset_name} repeat in rank-{self.local_rank} worker-{worker_id}"
-            )
+            # print(
+            #     f"{self.dataset_name} repeat in rank-{self.local_rank} worker-{worker_id}"
+            # )
