@@ -35,20 +35,10 @@ bench:
 distributed:
   num_gpus: 1
 
-debug_eval:
-  enabled: true
-  every: 10
-  data_seed: 42
-  fixed_object_index: 0
-  fixed_cond_pose_indices: [0]
-  fixed_gen_pose_indices: [8, 16]
-  fixed_ref_index: 0
-  fixed_keypoint_seed: 0
-
 loss:
   gen_smoothap:
     enabled: true
-    weight: 0.1
+    weight: 0.2
 
     temperature: 0.1
     temp_schedule: "cosine"
@@ -62,10 +52,10 @@ loss:
     chunk_size: 256
     max_pos_per_chunk: 128
     max_neg_per_pos: 128
-    hard_neg_mining: false
+    hard_neg_mining: true
 
     pos_margin: 0.75
     pos_reg_weight: 0.5
 
-    infonce_temp: 0.0
-    infonce_weight: 0.0
+    infonce_temp: 0.1
+    infonce_weight: 0.7
