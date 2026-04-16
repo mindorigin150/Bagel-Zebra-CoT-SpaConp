@@ -28,7 +28,6 @@ training:
   eval_every: 0
   enable_ema: false
   freeze_llm: true
-  cpu_offload: true
 
 bench:
   enabled: false
