@@ -38,6 +38,10 @@ class BagelConfig(PretrainedConfig):
         interpolate_pos=False,
         timestep_shift=1.0,
         gen_smoothap_dim=256,
+        gen_descriptor_head_type="conv",
+        gen_descriptor_num_heads=8,
+        gen_descriptor_num_blocks=1,
+        gen_descriptor_mlp_ratio=2.0,
         **kwargs
     ):
         super().__init__(**kwargs)
@@ -53,6 +57,101 @@ class BagelConfig(PretrainedConfig):
         self.interpolate_pos = interpolate_pos
         self.timestep_shift = timestep_shift
         self.gen_smoothap_dim = gen_smoothap_dim
+        self.gen_descriptor_head_type = gen_descriptor_head_type
+        self.gen_descriptor_num_heads = gen_descriptor_num_heads
+        self.gen_descriptor_num_blocks = gen_descriptor_num_blocks
+        self.gen_descriptor_mlp_ratio = gen_descriptor_mlp_ratio
+
+
+class LatentSelfAttentionBlock(nn.Module):
+    """A minimal pre-norm self-attention block for latent-grid descriptors."""
+
+    def __init__(self, dim: int, num_heads: int, mlp_ratio: float):
+        super().__init__()
+        hidden_dim = int(dim * mlp_ratio)
+        self.norm1 = nn.LayerNorm(dim)
+        self.attn = nn.MultiheadAttention(
+            embed_dim=dim,
+            num_heads=num_heads,
+            dropout=0.0,
+            batch_first=True,
+        )
+        self.norm2 = nn.LayerNorm(dim)
+        self.mlp = nn.Sequential(
+            nn.Linear(dim, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, dim),
+        )
+
+    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
+        attn_input = self.norm1(tokens)
+        attn_output, _ = self.attn(attn_input, attn_input, attn_input, need_weights=False)
+        tokens = tokens + attn_output
+        tokens = tokens + self.mlp(self.norm2(tokens))
+        return tokens
+
+
+class HybridGenDescriptorHead(nn.Module):
+    """Local conv stem plus lightweight self-attention over the latent grid."""
+
+    def __init__(
+        self,
+        in_dim: int,
+        out_dim: int,
+        max_latent_size: int,
+        num_heads: int,
+        num_blocks: int,
+        mlp_ratio: float,
+    ):
+        super().__init__()
+        if out_dim % num_heads != 0:
+            raise ValueError(
+                f"gen_smoothap_dim={out_dim} must be divisible by num_heads={num_heads}"
+            )
+
+        self.max_latent_size = max_latent_size
+        self.input_proj = nn.Conv2d(in_dim, out_dim, kernel_size=1)
+        self.local_mixer = nn.Sequential(
+            nn.Conv2d(out_dim, out_dim, kernel_size=3, stride=1, padding=1, groups=out_dim),
+            nn.GELU(),
+            nn.Conv2d(out_dim, out_dim, kernel_size=1),
+        )
+        self.position_embed = PositionEmbedding(max_latent_size, out_dim)
+        self.blocks = nn.ModuleList(
+            [
+                LatentSelfAttentionBlock(
+                    dim=out_dim,
+                    num_heads=num_heads,
+                    mlp_ratio=mlp_ratio,
+                )
+                for _ in range(num_blocks)
+            ]
+        )
+        self.output_proj = nn.Conv2d(out_dim, out_dim, kernel_size=3, stride=1, padding=1)
+
+    def _get_position_ids(self, h: int, w: int, device: torch.device) -> torch.Tensor:
+        grid_y, grid_x = torch.meshgrid(
+            torch.arange(h, device=device),
+            torch.arange(w, device=device),
+            indexing="ij",
+        )
+        return (grid_y * self.max_latent_size + grid_x).reshape(-1)
+
+    def forward(self, feat: torch.Tensor) -> torch.Tensor:
+        feat = self.input_proj(feat)
+        feat = feat + self.local_mixer(feat)
+
+        batch_size, channels, h, w = feat.shape
+        tokens = feat.flatten(2).transpose(1, 2)
+        pos_ids = self._get_position_ids(h, w, feat.device)
+        pos_embed = self.position_embed(pos_ids).unsqueeze(0).to(dtype=tokens.dtype, device=tokens.device)
+        tokens = tokens + pos_embed
+        for block in self.blocks:
+            tokens = block(tokens)
+
+        feat = tokens.transpose(1, 2).reshape(batch_size, channels, h, w)
+        feat = self.output_proj(feat)
+        return feat
 
 
 class Bagel(PreTrainedModel):
@@ -81,11 +180,26 @@ class Bagel(PreTrainedModel):
             # \hat{z}_0 rather than raw LLM hidden states. This projector refines
             # latent-grid features after reconstructing \hat{z}_0 = z_t - t * v.
             self.gen_smoothap_dim = getattr(config, 'gen_smoothap_dim', 256)
-            self.gen_refine_conv = nn.Sequential(
-                nn.Conv2d(self.patch_latent_dim, self.gen_smoothap_dim, kernel_size=1),
-                nn.GELU(),
-                nn.Conv2d(self.gen_smoothap_dim, self.gen_smoothap_dim, kernel_size=3, stride=1, padding=1),
-            )
+            self.gen_descriptor_head_type = getattr(config, "gen_descriptor_head_type", "conv")
+            if self.gen_descriptor_head_type == "conv":
+                self.gen_refine_conv = nn.Sequential(
+                    nn.Conv2d(self.patch_latent_dim, self.gen_smoothap_dim, kernel_size=1),
+                    nn.GELU(),
+                    nn.Conv2d(self.gen_smoothap_dim, self.gen_smoothap_dim, kernel_size=3, stride=1, padding=1),
+                )
+            elif self.gen_descriptor_head_type == "hybrid_attn":
+                self.gen_refine_conv = HybridGenDescriptorHead(
+                    in_dim=self.patch_latent_dim,
+                    out_dim=self.gen_smoothap_dim,
+                    max_latent_size=self.max_latent_size,
+                    num_heads=getattr(config, "gen_descriptor_num_heads", 8),
+                    num_blocks=getattr(config, "gen_descriptor_num_blocks", 1),
+                    mlp_ratio=getattr(config, "gen_descriptor_mlp_ratio", 2.0),
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported gen_descriptor_head_type: {self.gen_descriptor_head_type}"
+                )
 
         if config.visual_und:
             self.vit_model = vit_model

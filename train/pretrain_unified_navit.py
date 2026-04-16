@@ -3,6 +3,7 @@
 
 import functools
 import os
+import random
 import shutil
 import wandb
 import yaml
@@ -10,6 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from time import time
 
+import numpy as np
 import torch
 import torch.distributed as dist
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
@@ -108,6 +110,22 @@ class ModelArguments:
     vit_rope: bool = field(
         default=False,
         metadata={"help": "Replace ViT positional encodings with RoPE."}
+    )
+    gen_descriptor_head_type: str = field(
+        default="conv",
+        metadata={"help": "Generation-side descriptor head: conv or hybrid_attn."}
+    )
+    gen_descriptor_num_heads: int = field(
+        default=8,
+        metadata={"help": "Number of attention heads for the hybrid generation descriptor head."}
+    )
+    gen_descriptor_num_blocks: int = field(
+        default=1,
+        metadata={"help": "Number of self-attention blocks in the hybrid generation descriptor head."}
+    )
+    gen_descriptor_mlp_ratio: float = field(
+        default=2.0,
+        metadata={"help": "MLP expansion ratio for the hybrid generation descriptor head."}
     )
 
     text_cond_dropout_prob: float = field(
@@ -486,35 +504,74 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
     return val_log, val_total_loss, val_iter
 
 
+class _FixedEvalRNGContext:
+    """Temporarily reset all relevant RNG sources without perturbing training RNG."""
+
+    def __init__(self, seed: int, device: int):
+        self.seed = int(seed)
+        self.device = device
+        self.python_state = None
+        self.numpy_state = None
+        self.torch_state = None
+        self.cuda_state = None
+        self.cudnn_deterministic = None
+        self.cudnn_benchmark = None
+
+    def __enter__(self):
+        self.python_state = random.getstate()
+        self.numpy_state = np.random.get_state()
+        self.torch_state = torch.get_rng_state()
+        self.cuda_state = torch.cuda.get_rng_state(self.device)
+        self.cudnn_deterministic = torch.backends.cudnn.deterministic
+        self.cudnn_benchmark = torch.backends.cudnn.benchmark
+
+        random.seed(self.seed)
+        np.random.seed(self.seed)
+        torch.manual_seed(self.seed)
+        torch.cuda.manual_seed(self.seed)
+        torch.cuda.manual_seed_all(self.seed)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        random.setstate(self.python_state)
+        np.random.set_state(self.numpy_state)
+        torch.set_rng_state(self.torch_state)
+        torch.cuda.set_rng_state(self.cuda_state, device=self.device)
+        torch.backends.cudnn.deterministic = self.cudnn_deterministic
+        torch.backends.cudnn.benchmark = self.cudnn_benchmark
+        return False
+
+
 @torch.no_grad()
 def evaluate_fixed_sample(fsdp_model, fixed_iter, fixed_loader, vae_model,
-                          training_args, loss_config, device):
+                          training_args, loss_config, device, debug_eval_cfg):
     """Run one deterministic debug-eval batch and return scalar metrics."""
     world_size = dist.get_world_size()
+    fixed_seed = int(debug_eval_cfg.get("seed", debug_eval_cfg.get("data_seed", 0)))
 
-    try:
-        data = next(fixed_iter)
-    except StopIteration:
+    with _FixedEvalRNGContext(seed=fixed_seed, device=device):
         fixed_iter = iter(fixed_loader)
         data = next(fixed_iter)
 
-    data = data.cuda(device).to_dict()
-    ce_loss_weights = data.pop('ce_loss_weights', None)
-    smoothap_pairs = data.pop('smoothap_pairs', None)
-    gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
-    data.pop('packed_pose_indexes', None)
-    data.pop('packed_pose_tensors', None)
-    data.pop('batch_data_indexes', None)
+        data = data.cuda(device).to_dict()
+        ce_loss_weights = data.pop('ce_loss_weights', None)
+        smoothap_pairs = data.pop('smoothap_pairs', None)
+        gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
+        data.pop('packed_pose_indexes', None)
+        data.pop('packed_pose_tensors', None)
+        data.pop('batch_data_indexes', None)
 
-    with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
-        if training_args.visual_gen:
-            data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
-        loss_dict = fsdp_model(
-            **data,
-            smoothap_pairs=smoothap_pairs,
-            gen_smoothap_pairs=gen_smoothap_pairs,
-            loss_config=loss_config,
-        )
+        with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
+            if training_args.visual_gen:
+                data['padded_latent'] = vae_model.encode(data.pop('padded_images'), sample=False)
+            loss_dict = fsdp_model(
+                **data,
+                smoothap_pairs=smoothap_pairs,
+                gen_smoothap_pairs=gen_smoothap_pairs,
+                loss_config=loss_config,
+            )
 
     fixed_log = {}
     total_loss = torch.tensor(0.0, device=device)
@@ -677,6 +734,10 @@ def main():
         connector_act=model_args.connector_act,
         interpolate_pos=model_args.interpolate_pos,
         timestep_shift=training_args.timestep_shift,
+        gen_descriptor_head_type=model_args.gen_descriptor_head_type,
+        gen_descriptor_num_heads=model_args.gen_descriptor_num_heads,
+        gen_descriptor_num_blocks=model_args.gen_descriptor_num_blocks,
+        gen_descriptor_mlp_ratio=model_args.gen_descriptor_mlp_ratio,
     )
     model = Bagel(
         language_model, 
@@ -915,9 +976,14 @@ def main():
             if training_args.visual_gen:
                 fixed_eval_dataset_config.vae_image_downsample = vae_image_downsample
                 fixed_eval_dataset_config.max_latent_size = model_args.max_latent_size
-                fixed_eval_dataset_config.text_cond_dropout_prob = model_args.text_cond_dropout_prob
-                fixed_eval_dataset_config.vae_cond_dropout_prob = model_args.vae_cond_dropout_prob
-                fixed_eval_dataset_config.vit_cond_dropout_prob = model_args.vit_cond_dropout_prob
+                # Fixed eval should keep conditions intact so that repeated
+                # measurements are probing the same task instance.
+                fixed_eval_dataset_config.text_cond_dropout_prob = 0.0
+                fixed_eval_dataset_config.vae_cond_dropout_prob = 0.0
+                fixed_eval_dataset_config.vit_cond_dropout_prob = 0.0
+                fixed_eval_dataset_config.fixed_packed_timestep = _debug_eval_cfg.get(
+                    "fixed_packed_timestep", 0.0
+                )
             fixed_eval_dataset_config.cot_loss_weight = dataset_config.cot_loss_weight
 
             fixed_eval_dataset = PackedDataset(
@@ -926,7 +992,7 @@ def main():
                 special_tokens=new_token_ids,
                 local_rank=dist.get_rank(),
                 world_size=dist.get_world_size(),
-                num_workers=1,
+                num_workers=0,
                 expected_num_tokens=1,
                 max_num_tokens_per_sample=data_args.max_num_tokens_per_sample,
                 max_num_tokens=data_args.max_num_tokens,
@@ -942,12 +1008,10 @@ def main():
             fixed_eval_loader = DataLoader(
                 fixed_eval_dataset,
                 batch_size=1,
-                num_workers=1,
+                num_workers=0,
                 pin_memory=True,
                 collate_fn=collate_wrapper(),
                 drop_last=True,
-                prefetch_factor=2,
-                timeout=300,
             )
             fixed_eval_iter = iter(fixed_eval_loader)
             logger.info(f"Debug fixed-eval config: {_debug_eval_cfg}")
@@ -1191,7 +1255,7 @@ def main():
             fixed_log, fixed_eval_iter = evaluate_fixed_sample(
                 fsdp_model, fixed_eval_iter, fixed_eval_loader,
                 vae_model if training_args.visual_gen else None,
-                training_args, _step_loss_cfg, device,
+                training_args, _step_loss_cfg, device, _debug_eval_cfg,
             )
             if dist.get_rank() == 0:
                 logger.info(f"(step={curr_step:07d}) FixedEval: {fixed_log}")

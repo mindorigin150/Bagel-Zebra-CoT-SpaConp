@@ -278,9 +278,11 @@ class DiagonalGaussian(nn.Module):
         self.sample = sample
         self.chunk_dim = chunk_dim
 
-    def forward(self, z: Tensor) -> Tensor:
+    def forward(self, z: Tensor, sample: bool | None = None) -> Tensor:
+        if sample is None:
+            sample = self.sample
         mean, logvar = torch.chunk(z, 2, dim=self.chunk_dim)
-        if self.sample:
+        if sample:
             std = torch.exp(0.5 * logvar)
             return mean + std * torch.randn_like(mean)
         else:
@@ -312,8 +314,8 @@ class AutoEncoder(nn.Module):
         self.scale_factor = params.scale_factor
         self.shift_factor = params.shift_factor
 
-    def encode(self, x: Tensor) -> Tensor:
-        z = self.reg(self.encoder(x))
+    def encode(self, x: Tensor, sample: bool = True) -> Tensor:
+        z = self.reg(self.encoder(x), sample=sample)
         z = self.scale_factor * (z - self.shift_factor)
         return z
 

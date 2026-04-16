@@ -8,6 +8,12 @@ meta:
     raw samples.
   tags: ["debug", "objaverse", "minibatch", "bagel", "replay-base", "no-replay"]
 
+model:
+  gen_descriptor_head_type: "hybrid_attn"
+  gen_descriptor_num_heads: 8
+  gen_descriptor_num_blocks: 1
+  gen_descriptor_mlp_ratio: 2.0
+
 data:
   dataset_config_file: "./data/configs/v9-objaverse-debug-minibatch.yaml"
   expected_num_tokens: 20000
@@ -39,11 +45,13 @@ debug_eval:
   enabled: true
   every: 10
   data_seed: 42
+  seed: 1234
   fixed_object_index: 0
   fixed_cond_pose_indices: [0]
   fixed_gen_pose_indices: [8, 16]
   fixed_ref_index: 0
   fixed_keypoint_seed: 0
+  fixed_packed_timestep: 0.0
 
 loss:
   gen_smoothap:

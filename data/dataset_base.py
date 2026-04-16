@@ -33,6 +33,7 @@ class DataConfig:
         vit_patch_size=14,
         max_num_patch_per_side=70,
         cot_loss_weight=1.0,
+        fixed_packed_timestep=None,
     ):
         self.grouped_datasets = grouped_datasets
         self.text_cond_dropout_prob = text_cond_dropout_prob
@@ -43,6 +44,7 @@ class DataConfig:
         self.vae_image_downsample = vae_image_downsample
         self.max_latent_size = max_latent_size
         self.cot_loss_weight = cot_loss_weight
+        self.fixed_packed_timestep = fixed_packed_timestep
 
 
 class PackedDataset(torch.utils.data.IterableDataset):
@@ -620,7 +622,10 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 if item['loss'] == 1:
                     sequence_status['mse_loss_indexes'].extend(range(curr, curr + num_img_tokens))
                     if split_start:
-                        timestep = np.random.randn()
+                        if self.data_config.fixed_packed_timestep is not None:
+                            timestep = float(self.data_config.fixed_packed_timestep)
+                        else:
+                            timestep = np.random.randn()
                 else:
                     timestep = float('-inf')
 
