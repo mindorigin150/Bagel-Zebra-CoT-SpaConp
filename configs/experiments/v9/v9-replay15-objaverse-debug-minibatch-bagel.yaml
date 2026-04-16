@@ -26,6 +26,7 @@ training:
   wandb_name: "bagel_v9-replay15-objaverse-debug-minibatch-bagel"
   num_shard: 1
   eval_every: 0
+  enable_ema: false
 
 bench:
   enabled: false
