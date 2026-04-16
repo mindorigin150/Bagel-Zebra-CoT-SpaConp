@@ -20,7 +20,7 @@ data:
 training:
   warmup_steps: 20
   total_steps: 500
-  save_every: 100
+  save_every: 500
   auto_resume: false
   checkpoint_dir: "results/checkpoints_v9-replay15-objaverse-debug-minibatch-bagel"
   wandb_name: "bagel_v9-replay15-objaverse-debug-minibatch-bagel"
@@ -34,3 +34,28 @@ bench:
 
 distributed:
   num_gpus: 1
+
+loss:
+  gen_smoothap:
+    enabled: true
+    weight: 0.1
+
+    temperature: 0.1
+    temp_schedule: "cosine"
+    temp_start: 0.1
+    temp_end: 0.01
+    temp_steps: 200
+
+    pos_thresh: 0.005
+    neg_thresh: 0.1
+
+    chunk_size: 256
+    max_pos_per_chunk: 128
+    max_neg_per_pos: 500
+    hard_neg_mining: true
+
+    pos_margin: 0.75
+    pos_reg_weight: 0.5
+
+    infonce_temp: 0.0
+    infonce_weight: 0.0
