@@ -53,14 +53,6 @@ loss:
   mse:
     enabled: true
     weight: 1.0
-  smoothap:
-    enabled: false
-    weight: 1.0
-    temperature: 0.01
-    pos_thresh: 0.005
-    neg_thresh: 0.1
-    chunk_size: 256   # chunk in case of OOM
-  
 
 distributed:
   num_gpus: 8

@@ -2,8 +2,8 @@ __base__: "../base.yaml"
 
 meta:
   description: >-
-    v8: 在生成端添加 SmoothAP loss，梯度流经 gen_refine_conv -> LLM -> vae2llm,
-    约束生成图片的几何一致性。同时保留 ViT 端的 SmoothAP。
+    v8: 在生成端添加 gen_smoothap loss，梯度流经 gen_refine_conv -> LLM -> vae2llm，
+    约束生成图片的几何一致性。
   tags: ["co3d", "v8", "objaverse", "gen_smoothap"]
 
 data:
@@ -19,19 +19,6 @@ training:
   num_shard: 7
 
 loss:
-  smoothap:
-    enabled: true
-    weight: 0.5
-    temperature: 0.1
-    temp_schedule: "cosine"
-    temp_start: 0.1
-    temp_end: 0.01
-    temp_steps: 250
-    pos_thresh: 0.005
-    neg_thresh: 0.1
-    max_pos_per_chunk: 128
-    max_neg_per_pos: 500
-
   gen_smoothap:
     enabled: true
     weight: 0.5

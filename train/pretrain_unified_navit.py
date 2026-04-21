@@ -39,7 +39,7 @@ from train.fsdp_utils import (
     fsdp_ema_setup, fsdp_ema_update,
 )
 import json as _json
-from train.losses.smoothap_loss import compute_temperature as _smoothap_temperature
+from train.losses.smoothap_loss import compute_temperature as _loss_temperature
 from train.eval_bench import (
     load_bench_config,
     populate_ckpt_for_bench,
@@ -442,7 +442,6 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
 
         data = data.cuda(device).to_dict()
         ce_loss_weights = data.pop('ce_loss_weights', None)
-        smoothap_pairs = data.pop('smoothap_pairs', None)
         gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
         data.pop('packed_pose_indexes', None)
         data.pop('packed_pose_tensors', None)
@@ -453,7 +452,6 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
                 data['padded_latent'] = vae_model.encode(data.pop('padded_images'))
             loss_dict = fsdp_model(
                 **data,
-                smoothap_pairs=smoothap_pairs,
                 gen_smoothap_pairs=gen_smoothap_pairs,
                 loss_config=_eval_cfg,
             )
@@ -475,10 +473,6 @@ def evaluate(fsdp_model, val_iter, val_loader, eval_steps, vae_model,
             mse_loss = loss_dict["mse"].mean(dim=-1).sum() * world_size / total_mse_tokens
             step_loss = step_loss + _eval_cfg.get("mse", {}).get("weight", 1.0) * mse_loss
             step_log["mse"] = mse_loss.item()
-
-        if loss_dict.get("smoothap") is not None:
-            step_loss = step_loss + _eval_cfg.get("smoothap", {}).get("weight", 1.0) * loss_dict["smoothap"]
-            step_log["smoothap"] = loss_dict["smoothap"].item()
 
         if loss_dict.get("gen_smoothap") is not None:
             step_loss = step_loss + _eval_cfg.get("gen_smoothap", {}).get("weight", 1.0) * loss_dict["gen_smoothap"]
@@ -557,7 +551,6 @@ def evaluate_fixed_sample(fsdp_model, fixed_iter, fixed_loader, vae_model,
 
         data = data.cuda(device).to_dict()
         ce_loss_weights = data.pop('ce_loss_weights', None)
-        smoothap_pairs = data.pop('smoothap_pairs', None)
         gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
         data.pop('packed_pose_indexes', None)
         data.pop('packed_pose_tensors', None)
@@ -568,7 +561,6 @@ def evaluate_fixed_sample(fsdp_model, fixed_iter, fixed_loader, vae_model,
                 data['padded_latent'] = vae_model.encode(data.pop('padded_images'), sample=False)
             loss_dict = fsdp_model(
                 **data,
-                smoothap_pairs=smoothap_pairs,
                 gen_smoothap_pairs=gen_smoothap_pairs,
                 loss_config=loss_config,
             )
@@ -589,10 +581,6 @@ def evaluate_fixed_sample(fsdp_model, fixed_iter, fixed_loader, vae_model,
         mse_loss = loss_dict["mse"].mean(dim=-1).sum() * world_size / total_mse_tokens
         total_loss = total_loss + loss_config.get("mse", {}).get("weight", 1.0) * mse_loss
         fixed_log["eval_fixed/mse"] = mse_loss
-
-    if loss_dict.get("smoothap") is not None:
-        total_loss = total_loss + loss_config.get("smoothap", {}).get("weight", 1.0) * loss_dict["smoothap"]
-        fixed_log["eval_fixed/smoothap"] = loss_dict["smoothap"]
 
     if loss_dict.get("gen_smoothap") is not None:
         total_loss = total_loss + loss_config.get("gen_smoothap", {}).get("weight", 1.0) * loss_dict["gen_smoothap"]
@@ -768,18 +756,6 @@ def main():
         model.vit_model.eval()
         for param in model.vit_model.parameters():
             param.requires_grad = False
-
-    # Apply LoRA to SigLIP if SmoothAP is enabled in the loss config
-    _loss_cfg_str = os.environ.get("LOSS_CONFIG")
-    _smoothap_enabled = False
-    if _loss_cfg_str:
-        _loss_cfg = _json.loads(_loss_cfg_str)
-        _smoothap_enabled = "smoothap" in _loss_cfg and _loss_cfg["smoothap"].get("enabled", False)
-
-    if _smoothap_enabled and training_args.freeze_vit and training_args.visual_und:
-        from modeling.bagel.lora_siglip import apply_lora_to_siglip
-        apply_lora_to_siglip(model.vit_model, r=training_args.lora_r, num_layers=training_args.lora_num_layers)
-        logger.info(f"Applied LoRA (r={training_args.lora_r}) to last {training_args.lora_num_layers} SigLIP layers")
 
     # Setup FSDP and load pretrained model:
     fsdp_config = FSDPConfig(
@@ -1069,7 +1045,6 @@ def main():
         data = data.cuda(device).to_dict()
         data_indexes = data.pop('batch_data_indexes', None)
         ce_loss_weights = data.pop('ce_loss_weights', None)
-        smoothap_pairs = data.pop('smoothap_pairs', None)
         gen_smoothap_pairs = data.pop('gen_smoothap_pairs', None)
         data.pop('packed_pose_indexes', None)
         data.pop('packed_pose_tensors', None)
@@ -1077,14 +1052,13 @@ def main():
 
         # Build per-step loss_config with annealed temperature
         _step_loss_cfg = _json.loads(_loss_cfg_str)  # fresh copy each step for temperature
-        for _sname in ("smoothap", "gen_smoothap"):
-            _scfg = _step_loss_cfg.get(_sname, {})
-            if _scfg.get("enabled", False) and _scfg.get("temp_schedule"):
-                _scfg["temperature"] = _smoothap_temperature(
-                    _scfg["temp_schedule"], _scfg.get("temp_start", 0.01),
-                    _scfg.get("temp_end", 0.01), _scfg.get("temp_steps"),
-                    curr_step,
-                )
+        _gs_cfg = _step_loss_cfg.get("gen_smoothap", {})
+        if _gs_cfg.get("enabled", False) and _gs_cfg.get("temp_schedule"):
+            _gs_cfg["temperature"] = _loss_temperature(
+                _gs_cfg["temp_schedule"], _gs_cfg.get("temp_start", 0.01),
+                _gs_cfg.get("temp_end", 0.01), _gs_cfg.get("temp_steps"),
+                curr_step,
+            )
 
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
             if training_args.visual_gen:
@@ -1093,7 +1067,6 @@ def main():
             _update_status(curr_step, "forward")
             loss_dict = fsdp_model(
                 **data,
-                smoothap_pairs=smoothap_pairs,
                 gen_smoothap_pairs=gen_smoothap_pairs,
                 loss_config=_step_loss_cfg,
             )
@@ -1129,14 +1102,6 @@ def main():
             total_mse_tokens = torch.tensor(0, device=device)
             loss_log["mse"] = torch.tensor(0, device=device)
 
-        # SmoothAP (VIT-side, already scalar from forward)
-        if loss_dict.get("smoothap") is not None:
-            _sap_cfg = _step_loss_cfg.get("smoothap", {})
-            loss = loss + _sap_cfg.get("weight", 1.0) * loss_dict["smoothap"]
-            loss_log["smoothap"] = loss_dict["smoothap"].detach()
-        else:
-            loss_log["smoothap"] = torch.tensor(0, device=device)
-
         # GenSmoothAP (generation-side, already scalar from forward)
         if loss_dict.get("gen_smoothap") is not None:
             _gs_cfg = _step_loss_cfg.get("gen_smoothap", {})
@@ -1146,7 +1111,6 @@ def main():
             loss_log["gen_smoothap"] = torch.tensor(0, device=device)
 
         # Sim stats from forward (for logging)
-        _smoothap_sim_stats = loss_dict.get("_smoothap_sim_stats")
         _gen_smoothap_sim_stats = loss_dict.get("_gen_smoothap_sim_stats")
 
         # Replace NaN loss with zero to keep all FSDP ranks in sync.
@@ -1204,8 +1168,7 @@ def main():
             message += f"grad_norm/llm2vae: {_gn_llm2vae:.4f}, "
 
             # Similarity stats + loss breakdown logging
-            for _ss_name, _ss in [("smoothap", _smoothap_sim_stats),
-                                  ("gen_smoothap", _gen_smoothap_sim_stats)]:
+            for _ss_name, _ss in [("gen_smoothap", _gen_smoothap_sim_stats)]:
                 if _ss is not None:
                     for k, v in _ss.items():
                         wandb_log[f'{_ss_name}/{k}'] = v

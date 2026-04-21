@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from ..parquet_utils import init_arrow_pf_fs
-from .objaverse_corr_dataset import _img_coord_2_obj_coord
+from .objaverse_geometry import img_coord_to_obj_coord
 
 
 Image.MAX_IMAGE_PIXELS = 200000000
@@ -185,7 +185,7 @@ class _GenSmoothAPMixin:
         pose_4x4 = np.eye(4, dtype=np.float32)
         pose_4x4[:3, :] = extrinsic
 
-        kp3d = _img_coord_2_obj_coord(kp2d, depth, intrinsic, pose_4x4)
+        kp3d = img_coord_to_obj_coord(kp2d, depth, intrinsic, pose_4x4)
         return kp2d, kp3d.astype(np.float32)
 
     def _collect_gen_smoothap_for_image(self, image, image_path):

@@ -208,7 +208,6 @@ class PackedDataset(torch.utils.data.IterableDataset):
             vit_token_seqlens           = list(),
             packed_vit_position_ids     = list(),
             packed_vit_token_indexes    = list(),
-            smoothap_pairs              = list(),
             gen_smoothap_pairs          = list(),
         )
         return sequence_status
@@ -261,10 +260,6 @@ class PackedDataset(torch.utils.data.IterableDataset):
             data['packed_label_ids'] = torch.tensor(sequence_status['packed_label_ids'])
             data['ce_loss_indexes'] = torch.tensor(sequence_status['ce_loss_indexes'])
             data['ce_loss_weights'] = torch.tensor(sequence_status['ce_loss_weights'])
-
-        # SmoothAP multiview pairs
-        if len(sequence_status['smoothap_pairs']) > 0:
-            data['smoothap_pairs'] = sequence_status['smoothap_pairs']
 
         # Gen SmoothAP multiview pairs (generation-side)
         if len(sequence_status['gen_smoothap_pairs']) > 0:
@@ -661,15 +656,6 @@ class PackedDataset(torch.utils.data.IterableDataset):
                 split_lens.append(curr_split_len)
                 sample_lens += curr_split_len
 
-        # --- SmoothAP multi-view metadata ---
-        if 'smoothap_data' in sample:
-            pair_data = sample['smoothap_data']
-            N = pair_data['num_views']
-            # The last N vit images in the packed sequence belong to this sample.
-            num_vit_images = len(sequence_status['vit_token_seqlens'])
-            pair_data['vit_image_indices'] = list(range(num_vit_images - N, num_vit_images))
-            sequence_status['smoothap_pairs'].append(pair_data)
-
         # --- Gen SmoothAP multi-view metadata (generation-side) ---
         if 'gen_smoothap_data' in sample:
             pair_data = sample['gen_smoothap_data']
@@ -746,9 +732,6 @@ class SimpleCustomBatch:
             self.ce_loss_indexes = data["ce_loss_indexes"]
             self.ce_loss_weights = data["ce_loss_weights"]
 
-        if "smoothap_pairs" in data.keys():
-            self.smoothap_pairs = data["smoothap_pairs"]
-
         if "gen_smoothap_pairs" in data.keys():
             self.gen_smoothap_pairs = data["gen_smoothap_pairs"]
 
@@ -780,14 +763,6 @@ class SimpleCustomBatch:
             self.packed_label_ids = self.packed_label_ids.pin_memory()
             self.ce_loss_indexes = self.ce_loss_indexes.pin_memory()
             self.ce_loss_weights = self.ce_loss_weights.pin_memory()
-
-        if hasattr(self, 'smoothap_pairs'):
-            for pair in self.smoothap_pairs:
-                for k, v in pair.items():
-                    if isinstance(v, torch.Tensor):
-                        pair[k] = v.pin_memory()
-                    elif isinstance(v, list) and len(v) > 0 and isinstance(v[0], torch.Tensor):
-                        pair[k] = [t.pin_memory() for t in v]
 
         if hasattr(self, 'gen_smoothap_pairs'):
             for pair in self.gen_smoothap_pairs:
@@ -827,14 +802,6 @@ class SimpleCustomBatch:
             self.packed_label_ids = self.packed_label_ids.to(device)
             self.ce_loss_indexes = self.ce_loss_indexes.to(device)
             self.ce_loss_weights = self.ce_loss_weights.to(device)
-
-        if hasattr(self, 'smoothap_pairs'):
-            for pair in self.smoothap_pairs:
-                for k, v in pair.items():
-                    if isinstance(v, torch.Tensor):
-                        pair[k] = v.to(device)
-                    elif isinstance(v, list) and len(v) > 0 and isinstance(v[0], torch.Tensor):
-                        pair[k] = [t.to(device) for t in v]
 
         if hasattr(self, 'gen_smoothap_pairs'):
             for pair in self.gen_smoothap_pairs:
@@ -883,9 +850,6 @@ class SimpleCustomBatch:
             data['packed_label_ids'] = self.packed_label_ids
             data['ce_loss_indexes'] = self.ce_loss_indexes
             data['ce_loss_weights'] = self.ce_loss_weights
-
-        if hasattr(self, 'smoothap_pairs'):
-            data['smoothap_pairs'] = self.smoothap_pairs
 
         if hasattr(self, 'gen_smoothap_pairs'):
             data['gen_smoothap_pairs'] = self.gen_smoothap_pairs

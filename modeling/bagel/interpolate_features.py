@@ -18,7 +18,7 @@ def interpolate_features(descriptors, pts, h, w, normalize=True, patch_size=14, 
     """Bilinear-interpolate patch features at sub-pixel keypoint locations.
 
     Args:
-        descriptors: ``(B, C, H_patches, W_patches)`` — refine_conv output.
+        descriptors: ``(B, C, H_patches, W_patches)`` — descriptor feature map.
         pts: ``(B, N, 2)`` — pixel coordinates ``(x, y)`` in the *resized*
              image space (i.e. ``H_patches * patch_size × W_patches * patch_size``).
         h, w: image height / width that correspond to the patch grid

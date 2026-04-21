@@ -23,6 +23,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .objaverse_geometry import img_coord_to_obj_coord
+
 _TYPE_MAP = {"color": 0, "depth": 1, "mask": 2}
 
 
@@ -230,8 +232,6 @@ def load_view_from_tar(reader, obj_name, pose_idx, poses, intrinsic, num_keypoin
     Mirrors ``_load_view`` in the dataset classes but reads from tar.
     Returns ``None`` on any failure.
     """
-    from .objaverse_corr_dataset import _img_coord_2_obj_coord
-
     prefix = f"{pose_idx:06d}"
     rgb_bytes = reader.read_file(obj_name, f"{prefix}.color.png")
     depth_bytes = reader.read_file(obj_name, f"{prefix}.depth.png")
@@ -265,7 +265,7 @@ def load_view_from_tar(reader, obj_name, pose_idx, poses, intrinsic, num_keypoin
     keypoints2d = keypoints2d[chosen].astype(np.float32)
 
     pose = poses[pose_idx]
-    keypoints3d = _img_coord_2_obj_coord(keypoints2d, depth, intrinsic, pose)
+    keypoints3d = img_coord_to_obj_coord(keypoints2d, depth, intrinsic, pose)
 
     pil_image = Image.fromarray(rgb)
     return pil_image, keypoints2d, keypoints3d.astype(np.float32)

@@ -6,8 +6,8 @@ Covers:
   2. gen_refine_conv bottleneck shape (3584 -> 256)
   3. Gradient flow: gen_refine_conv receives gradients
   4. Gradient flow: simulated vae2llm / LLM layers receive gradients
-  5. GenSmoothAPLoss.compute returns non-zero scalar
-  6. GenSmoothAPLoss with None data returns None
+  5. compute_smoothap returns non-zero scalar
+  6. compute_smoothap returns zero when no positives exist
   7. Multi-pair batching
   8. E2E training loop: loss decreases over steps
 
@@ -23,7 +23,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from modeling.bagel.interpolate_features import interpolate_features
-from train.losses.gen_smoothap_loss import GenSmoothAPLoss
+from train.losses.smoothap_loss import compute_smoothap
 
 
 def _build_gen_refine_conv(hidden_size=3584, dim=256):
@@ -238,12 +238,12 @@ def test_4_grad_through_llm():
 
 
 # ------------------------------------------------------------------
-# Test 5: GenSmoothAPLoss.compute returns non-zero scalar
+# Test 5: compute_smoothap returns non-zero scalar
 # ------------------------------------------------------------------
 def test_5_loss_compute():
-    """GenSmoothAPLoss.compute returns a non-zero scalar with valid data."""
+    """compute_smoothap returns a non-zero scalar with valid data."""
     print("\n" + "=" * 60)
-    print("TEST 5: GenSmoothAPLoss.compute returns non-zero scalar")
+    print("TEST 5: compute_smoothap returns non-zero scalar")
     print("=" * 60)
 
     torch.manual_seed(42)
@@ -253,18 +253,14 @@ def test_5_loss_compute():
     pts3d = torch.randn(B, K, 3) * 0.1
     pts3d_2 = pts3d.clone() + torch.randn_like(pts3d) * 0.001  # close -> positives
 
-    loss_fn = GenSmoothAPLoss(temperature=0.1, pos_thresh=0.005, neg_thresh=0.1,
-                               max_pos_per_chunk=128, max_neg_per_pos=500)
-
-    loss_raw = {
-        "ce": None, "mse": None, "smoothap": None,
-        "gen_smoothap": {
-            "desc_1": desc_1, "desc_2": desc_2,
-            "pts3d_1": pts3d, "pts3d_2": pts3d_2,
-        },
-    }
-
-    val = loss_fn.compute(loss_raw, {"device": "cpu"})
+    val, pos_reg, infonce_loss, _ = compute_smoothap(
+        desc_1, desc_2, pts3d, pts3d_2,
+        temperature=0.1,
+        pos_thresh=0.005,
+        neg_thresh=0.1,
+        max_pos_per_chunk=128,
+        max_neg_per_pos=500,
+    )
 
     ok = True
     not_none = val is not None
@@ -283,24 +279,40 @@ def test_5_loss_compute():
         no_nan = not torch.isnan(val)
         print(f"  {'✓' if no_nan else '✗'} loss is not NaN")
         ok = ok and no_nan
+
+        reg_zero = pos_reg.item() == 0.0
+        infonce_zero = infonce_loss.item() == 0.0
+        print(f"  {'✓' if reg_zero else '✗'} pos_reg = 0 when disabled")
+        print(f"  {'✓' if infonce_zero else '✗'} infonce = 0 when disabled")
+        ok = ok and reg_zero and infonce_zero
     return ok
 
 
 # ------------------------------------------------------------------
-# Test 6: GenSmoothAPLoss with None data
+# Test 6: compute_smoothap with no positives
 # ------------------------------------------------------------------
 def test_6_loss_none():
-    """GenSmoothAPLoss.compute returns None when gen_smoothap data is absent."""
+    """compute_smoothap returns zero loss when no positives exist."""
     print("\n" + "=" * 60)
-    print("TEST 6: GenSmoothAPLoss returns None for missing data")
+    print("TEST 6: compute_smoothap returns zero for missing positives")
     print("=" * 60)
 
-    loss_fn = GenSmoothAPLoss(temperature=0.1)
-    loss_raw = {"ce": None, "mse": None, "smoothap": None, "gen_smoothap": None}
-    val = loss_fn.compute(loss_raw, {"device": "cpu"})
+    torch.manual_seed(0)
+    B, K, C = 1, 50, 64
+    desc_1 = F.normalize(torch.randn(B, K, C), dim=-1)
+    desc_2 = F.normalize(torch.randn(B, K, C), dim=-1)
+    pts3d_1 = torch.randn(B, K, 3)
+    pts3d_2 = pts3d_1 + 10.0  # far apart -> no positives
 
-    ok = val is None
-    print(f"  {'✓' if ok else '✗'} loss is None when gen_smoothap data is None")
+    val, pos_reg, infonce_loss, _ = compute_smoothap(
+        desc_1, desc_2, pts3d_1, pts3d_2,
+        temperature=0.1,
+        pos_thresh=0.005,
+        neg_thresh=0.1,
+    )
+
+    ok = val.item() == 0.0 and pos_reg.item() == 0.0 and infonce_loss.item() == 0.0
+    print(f"  {'✓' if ok else '✗'} all returned losses are zero when no positives exist")
     return ok
 
 
@@ -381,9 +393,6 @@ def test_8_e2e_training():
 
     trainable = list(vae2llm.parameters()) + list(fake_llm.parameters()) + list(gen_refine_conv.parameters())
     optimizer = torch.optim.Adam(trainable, lr=1e-3)
-    loss_fn = GenSmoothAPLoss(temperature=0.1, pos_thresh=0.005, neg_thresh=0.1,
-                               max_pos_per_chunk=128, max_neg_per_pos=500)
-
     losses = []
     for step in range(num_steps):
         optimizer.zero_grad()
@@ -409,8 +418,14 @@ def test_8_e2e_training():
         }]
 
         out = _compute_gen_smoothap_standalone(gen_refine_conv, hidden, vae_latent_shapes, gen_smoothap_pairs)
-        loss_raw = {"ce": None, "mse": None, "smoothap": None, "gen_smoothap": out}
-        loss = loss_fn.compute(loss_raw, {})
+        loss, _, _, _ = compute_smoothap(
+            out["desc_1"], out["desc_2"], out["pts3d_1"], out["pts3d_2"],
+            temperature=0.1,
+            pos_thresh=0.005,
+            neg_thresh=0.1,
+            max_pos_per_chunk=128,
+            max_neg_per_pos=500,
+        )
 
         if loss is None or loss.item() == 0.0:
             print(f"  step {step}: loss=0 (no positives), skipping")
@@ -464,8 +479,8 @@ if __name__ == "__main__":
     results.append(("2: bottleneck shape", test_2_bottleneck_shape()))
     results.append(("3: grad gen_refine_conv", test_3_grad_gen_refine_conv()))
     results.append(("4: grad through LLM/vae2llm", test_4_grad_through_llm()))
-    results.append(("5: GenSmoothAPLoss compute", test_5_loss_compute()))
-    results.append(("6: GenSmoothAPLoss None", test_6_loss_none()))
+    results.append(("5: compute_smoothap", test_5_loss_compute()))
+    results.append(("6: no-positive loss", test_6_loss_none()))
     results.append(("7: multi-pair batching", test_7_multi_pair()))
     results.append(("8: E2E training loop", test_8_e2e_training()))
 

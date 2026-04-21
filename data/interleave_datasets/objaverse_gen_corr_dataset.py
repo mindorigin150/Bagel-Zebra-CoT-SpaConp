@@ -1,7 +1,6 @@
 """Objaverse multi-view correspondence dataset for generation-side SmoothAP training.
 
-Similar to ``objaverse_corr_dataset.py`` but produces ``vae_image`` entries
-(with ``loss=0``) instead of ``vit_image``, and emits a
+Produces ``vae_image`` entries (with ``loss=0``) and emits a
 ``gen_smoothap_data`` dict with keypoint coordinates in the VAE latent grid.
 Supports N views (configurable, default 2); downstream loss enumerates
 all C(N,2) pairs.
@@ -26,7 +25,7 @@ from PIL import Image
 
 from .interleave_t2i_dataset import InterleavedBaseIterableDataset
 from ..distributed_iterable_dataset import DistributedIterableDataset
-from .objaverse_corr_dataset import _img_coord_2_obj_coord
+from .objaverse_geometry import img_coord_to_obj_coord
 
 
 class ObjaverseGenCorrIterableDataset(InterleavedBaseIterableDataset, DistributedIterableDataset):
@@ -162,7 +161,7 @@ class ObjaverseGenCorrIterableDataset(InterleavedBaseIterableDataset, Distribute
         keypoints2d = keypoints2d[chosen].astype(np.float32)
 
         pose = self.poses[pose_idx]
-        keypoints3d = _img_coord_2_obj_coord(keypoints2d, depth, self.intrinsic, pose)
+        keypoints3d = img_coord_to_obj_coord(keypoints2d, depth, self.intrinsic, pose)
 
         pil_image = Image.fromarray(rgb)
         return pil_image, keypoints2d, keypoints3d.astype(np.float32)

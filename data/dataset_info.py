@@ -9,7 +9,6 @@ from .interleave_datasets.crosspoint_qa_dataset import CrossPointQAIterableDatas
 from .interleave_datasets.co3d_qa_dataset import CO3DQAJSONLIterableDataset
 from .interleave_datasets.co3d_cot_dataset import CO3DTextCoTJSONLIterableDataset
 from .interleave_datasets.mindcube_cot_dataset import MindCubeTextCoTJSONLIterableDataset
-from .interleave_datasets.objaverse_corr_dataset import ObjaverseCorrIterableDataset
 from .interleave_datasets.objaverse_gen_corr_dataset import ObjaverseGenCorrIterableDataset
 from .interleave_datasets.objaverse_cond_gen_dataset import ObjaverseCondGenIterableDataset
 
@@ -26,7 +25,6 @@ DATASET_REGISTRY = {
     'co3d_qa_jsonl': CO3DQAJSONLIterableDataset,
     'co3d_text_cot_jsonl': CO3DTextCoTJSONLIterableDataset,
     'mindcube_text_cot_jsonl': MindCubeTextCoTJSONLIterableDataset,
-    'objaverse_corr': ObjaverseCorrIterableDataset,
     'objaverse_gen_corr': ObjaverseGenCorrIterableDataset,
     'objaverse_cond_gen': ObjaverseCondGenIterableDataset,
 }
@@ -65,11 +63,6 @@ DATASET_INFO = {
             'json_path': "/data2/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K/CrossPoint-378K/CrossPoint-378K.json",
             # image paths in JSON are like "CrossPoint-378K/image/xxx", so prefix should be one level up
             'image_prefix_dir': "/data1/Bagel-Zebra-CoT-SpaConp/datasets/CrossPoint-378K",
-        },
-    },
-    'objaverse_corr': {
-        'objaverse_10k': {
-            'data_dir': '/data1/Bagel-Zebra-CoT-SpaConp/reference/3DCorrEnhance/data/objaverse_renderings',
         },
     },
     'objaverse_gen_corr': {

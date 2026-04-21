@@ -2,7 +2,7 @@ __base__: "../base.yaml"
 
 meta:
   description: >-
-    v8.1: 生成和理解都加 smoothap loss，同时 dataset 使用 v8.1.yaml，即输入视角增加到4
+    v8.2: 在 v8.1 基础上把 objaverse 数据配置换成 v8.1.yaml，输入视角增加到 4。
   tags: ["co3d", "v8.2", "objaverse", "gen_smoothap"]
 
 data:
@@ -18,19 +18,6 @@ training:
   num_shard: 7
 
 loss:
-  smoothap:
-    enabled: true
-    weight: 0.5
-    temperature: 0.1
-    temp_schedule: "cosine"
-    temp_start: 0.1
-    temp_end: 0.01
-    temp_steps: 250
-    pos_thresh: 0.005
-    neg_thresh: 0.1
-    max_pos_per_chunk: 128
-    max_neg_per_pos: 500
-
   gen_smoothap:
     enabled: true
     weight: 0.5

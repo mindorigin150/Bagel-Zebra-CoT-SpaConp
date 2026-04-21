@@ -51,20 +51,6 @@ mindcube_text_cot_jsonl:
     max_image_size: 512
     min_image_size: 512
 
-objaverse_corr:
-  dataset_names:
-  - objaverse_10k
-  num_used_data: 10000
-  num_keypoints: 3000
-  poses_path: "reference/3DCorrEnhance/data/obj_poses.npy"
-  obj_list_path: "reference/3DCorrEnhance/data/10k.txt"
-  weight: 1.0
-  is_mandatory: true
-  vit_image_transform_args:
-    image_stride: 14
-    max_image_size: 512
-    min_image_size: 512
-
 objaverse_gen_corr:
   dataset_names:
   - objaverse_10k

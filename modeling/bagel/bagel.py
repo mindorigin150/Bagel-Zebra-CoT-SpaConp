@@ -180,26 +180,14 @@ class Bagel(PreTrainedModel):
             # \hat{z}_0 rather than raw LLM hidden states. This projector refines
             # latent-grid features after reconstructing \hat{z}_0 = z_t - t * v.
             self.gen_smoothap_dim = getattr(config, 'gen_smoothap_dim', 256)
-            self.gen_descriptor_head_type = getattr(config, "gen_descriptor_head_type", "conv")
-            if self.gen_descriptor_head_type == "conv":
-                self.gen_refine_conv = nn.Sequential(
-                    nn.Conv2d(self.patch_latent_dim, self.gen_smoothap_dim, kernel_size=1),
-                    nn.GELU(),
-                    nn.Conv2d(self.gen_smoothap_dim, self.gen_smoothap_dim, kernel_size=3, stride=1, padding=1),
-                )
-            elif self.gen_descriptor_head_type == "hybrid_attn":
-                self.gen_refine_conv = HybridGenDescriptorHead(
-                    in_dim=self.patch_latent_dim,
-                    out_dim=self.gen_smoothap_dim,
-                    max_latent_size=self.max_latent_size,
-                    num_heads=getattr(config, "gen_descriptor_num_heads", 8),
-                    num_blocks=getattr(config, "gen_descriptor_num_blocks", 1),
-                    mlp_ratio=getattr(config, "gen_descriptor_mlp_ratio", 2.0),
-                )
-            else:
-                raise ValueError(
-                    f"Unsupported gen_descriptor_head_type: {self.gen_descriptor_head_type}"
-                )
+            self.gen_refine_conv = HybridGenDescriptorHead(
+                in_dim=self.patch_latent_dim,
+                out_dim=self.gen_smoothap_dim,
+                max_latent_size=self.max_latent_size,
+                num_heads=getattr(config, "gen_descriptor_num_heads", 8),
+                num_blocks=getattr(config, "gen_descriptor_num_blocks", 1),
+                mlp_ratio=getattr(config, "gen_descriptor_mlp_ratio", 2.0),
+            )
 
         if config.visual_und:
             self.vit_model = vit_model
@@ -208,11 +196,6 @@ class Bagel(PreTrainedModel):
             self.vit_hidden_size = config.vit_config.hidden_size
             self.connector = MLPconnector(self.vit_hidden_size, self.hidden_size, config.connector_act)
             self.vit_pos_embed = PositionEmbedding(self.vit_max_num_patch_per_side, self.hidden_size)
-            # 3×3 conv for refining ViT features (used by SmoothAP branch)
-            self.refine_conv = nn.Conv2d(
-                self.vit_hidden_size, self.vit_hidden_size,
-                kernel_size=3, stride=1, padding=1,
-            )
 
         if config.interpolate_pos:
             self.get_flattened_position_ids = get_flattened_position_ids_interpolate
@@ -251,8 +234,6 @@ class Bagel(PreTrainedModel):
         packed_vae_token_indexes: Optional[torch.LongTensor] = None,
         packed_timesteps: Optional[torch.LongTensor] = None,
         mse_loss_indexes: Optional[torch.BoolTensor] = None,
-        # for SmoothAP multiview equivariance
-        smoothap_pairs: Optional[List[dict]] = None,
         # for generation-side SmoothAP
         gen_smoothap_pairs: Optional[List[dict]] = None,
         # Loss config — controls which losses to compute
@@ -300,8 +281,6 @@ class Bagel(PreTrainedModel):
 
         _loss_cfg = loss_config or {}
 
-        smoothap_loss = None
-        smoothap_sim_stats = None
         if self.config.visual_und:
             cu_seqlens = torch.nn.functional.pad(torch.cumsum(vit_token_seqlens, dim=0), (1, 0))
             cu_seqlens = cu_seqlens.to(torch.int32)
@@ -312,34 +291,6 @@ class Bagel(PreTrainedModel):
                 cu_seqlens=cu_seqlens,
                 max_seqlen=max_seqlen,
             )
-
-            # === SmoothAP feature extraction + loss ===
-            if (smoothap_pairs is not None and len(smoothap_pairs) > 0
-                    and _loss_cfg.get("smoothap", {}).get("enabled", False)):
-                from train.losses.smoothap_loss import compute_smoothap
-                _sap_data = self._compute_smoothap(
-                    packed_vit_token_embed, vit_token_seqlens, smoothap_pairs
-                )
-                _sap_cfg = _loss_cfg["smoothap"]
-                _sap_ap, _sap_reg, _sap_infonce, smoothap_sim_stats = compute_smoothap(
-                    _sap_data['desc_1'], _sap_data['desc_2'],
-                    _sap_data['pts3d_1'], _sap_data['pts3d_2'],
-                    temperature=_sap_cfg.get("temperature", 0.01),
-                    pos_thresh=_sap_cfg.get("pos_thresh", 0.005),
-                    neg_thresh=_sap_cfg.get("neg_thresh", 0.1),
-                    chunk_size=_sap_cfg.get("chunk_size", 256),
-                    max_pos_per_chunk=_sap_cfg.get("max_pos_per_chunk", 128),
-                    max_neg_per_pos=_sap_cfg.get("max_neg_per_pos", 0),
-                    hard_neg_mining=_sap_cfg.get("hard_neg_mining", False),
-                    pos_reg_weight=_sap_cfg.get("pos_reg_weight", 0.0),
-                    pos_margin=_sap_cfg.get("pos_margin", 0.0),
-                    infonce_temp=_sap_cfg.get("infonce_temp", 0.0),
-                )
-                smoothap_loss = (_sap_ap
-                                 + _sap_cfg.get("pos_reg_weight", 0.0) * _sap_reg
-                                 + _sap_cfg.get("infonce_weight", 0.0) * _sap_infonce)
-
-            # === Existing path: connector + pos_embed → packed_sequence ===
             packed_vit_token_embed = self.connector(packed_vit_token_embed)
             vit_token_pos_emb = self.vit_pos_embed(packed_vit_position_ids)
             packed_vit_token_embed = packed_vit_token_embed + vit_token_pos_emb
@@ -453,67 +404,12 @@ class Bagel(PreTrainedModel):
 
         return dict(
             mse=mse, ce=ce,
-            smoothap=smoothap_loss, gen_smoothap=gen_smoothap_loss,
-            _smoothap_sim_stats=smoothap_sim_stats,
+            gen_smoothap=gen_smoothap_loss,
             _gen_smoothap_sim_stats=gen_smoothap_sim_stats,
             _gen_smoothap_ap_loss=gen_smoothap_ap_loss if _gs_enabled else None,
             _gen_smoothap_pos_reg=gen_smoothap_pos_reg if _gs_enabled else None,
             _gen_smoothap_infonce_loss=gen_smoothap_infonce_loss if _gs_enabled else None,
         )
-
-    # ------------------------------------------------------------------
-    # SmoothAP helper
-    # ------------------------------------------------------------------
-    def _compute_smoothap(self, packed_vit_features, vit_token_seqlens, smoothap_pairs):
-        """Extract per-keypoint descriptors for the SmoothAP loss.
-
-        Supports N-view groups: for each group, compute descriptors once per
-        view via ``refine_conv`` + bilinear interpolation, then enumerate all
-        C(N,2) pairs.  This avoids redundant ``refine_conv`` calls when N > 2.
-
-        Returns a dict with ``desc_{1,2}`` and ``pts3d_{1,2}`` tensors
-        batched across all pairs from all groups.
-        """
-        from .interpolate_features import interpolate_features
-        from itertools import combinations
-
-        # Split packed features → per-image list
-        features_per_image = packed_vit_features.split(vit_token_seqlens.tolist())
-
-        results = []
-        for group in smoothap_pairs:
-            N = group['num_views']
-            indices = group['vit_image_indices']
-            patch_dims = group['patch_dims']
-            pts2d_list = group['pts2d_list']
-            pts3d_list = group['pts3d_list']
-
-            # Pre-compute descriptor for each view (only N refine_conv calls)
-            descs = []
-            for v in range(N):
-                idx = indices[v]
-                h, w = patch_dims[v]
-                feat = features_per_image[idx].reshape(1, h, w, -1).permute(0, 3, 1, 2)
-                feat = self.refine_conv(feat)
-                pts2d = pts2d_list[v].unsqueeze(0)
-                desc = interpolate_features(feat, pts2d, h * 14, w * 14, normalize=True)
-                descs.append(desc.permute(0, 2, 1))     # (1, K, C)
-
-            # Enumerate C(N,2) pairs, reusing descriptors
-            for i, j in combinations(range(N), 2):
-                results.append({
-                    'desc_1': descs[i],
-                    'desc_2': descs[j],
-                    'pts3d_1': pts3d_list[i].unsqueeze(0),
-                    'pts3d_2': pts3d_list[j].unsqueeze(0),
-                })
-
-        return {
-            'desc_1': torch.cat([r['desc_1'] for r in results], 0),
-            'desc_2': torch.cat([r['desc_2'] for r in results], 0),
-            'pts3d_1': torch.cat([r['pts3d_1'] for r in results], 0),
-            'pts3d_2': torch.cat([r['pts3d_2'] for r in results], 0),
-        }
 
     # ------------------------------------------------------------------
     # Generation-side SmoothAP helper

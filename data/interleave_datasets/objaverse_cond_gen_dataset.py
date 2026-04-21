@@ -3,7 +3,6 @@
 Input: M condition views (vit_image, loss=0) + target camera poses
 Output: N generated views (vae_image, loss=1 with MSE)
 
-- M condition views → ViT → refine_conv → smoothap_data (among M views)
 - N generated views → denoised VAE latent ``hat_z0`` → gen_refine_conv → gen_smoothap_data (among N views)
 - Camera poses described via natural-language text (no model change needed)
 
@@ -27,7 +26,7 @@ from PIL import Image
 
 from .interleave_t2i_dataset import InterleavedBaseIterableDataset
 from ..distributed_iterable_dataset import DistributedIterableDataset
-from .objaverse_corr_dataset import _img_coord_2_obj_coord
+from .objaverse_geometry import img_coord_to_obj_coord
 
 
 def _pose_to_spherical(pose):
@@ -417,7 +416,7 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         keypoints2d = self._sample_keypoints(keypoints2d, rng=rng)
 
         pose = self.poses[pose_idx]
-        keypoints3d = _img_coord_2_obj_coord(keypoints2d, depth, self.intrinsic, pose)
+        keypoints3d = img_coord_to_obj_coord(keypoints2d, depth, self.intrinsic, pose)
 
         pil_image = Image.fromarray(rgb)
         return pil_image, keypoints2d, keypoints3d.astype(np.float32)
@@ -521,10 +520,6 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
         )
 
         # --- 5) M condition views with labels ---
-        patch_dims_cond = []
-        scaled_kp2d_cond = []
-        kp3d_cond = []
-
         for i in range(M):
             # Text label before each cond view
             label = "Reference view:" if M == 1 else f"Reference view {i + 1}:"
@@ -543,14 +538,6 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
             ph, pw = h // 14, w // 14
             data['num_tokens'] += ph * pw
             data['image_tensor_list'].append(vit_tensor)
-            patch_dims_cond.append((ph, pw))
-
-            scaled = kp2d.copy()
-            scaled[:, 0] *= (pw * 14) / orig_w
-            scaled[:, 1] *= (ph * 14) / orig_h
-            scaled_kp2d_cond.append(torch.from_numpy(scaled).float())
-            kp3d_cond.append(torch.from_numpy(kp3d).float())
-
         # --- 6) N generation views (pose + vae_image interleaved) ---
         gen_pose_indices = [int(pose_indices[M + j]) for j in range(N)]
         if mode == "chain":
@@ -606,13 +593,6 @@ class ObjaverseCondGenIterableDataset(InterleavedBaseIterableDataset, Distribute
             scaled_kp2d_gen.append(torch.from_numpy(scaled).float())
             kp3d_gen.append(torch.from_numpy(kp3d).float())
 
-        # --- 7) SmoothAP data ---
-        data['smoothap_data'] = {
-            'num_views': M,
-            'pts2d_list': scaled_kp2d_cond,
-            'pts3d_list': kp3d_cond,
-            'patch_dims': patch_dims_cond,
-        }
         data['gen_smoothap_data'] = {
             'num_views': N,
             'pts2d_list': scaled_kp2d_gen,
