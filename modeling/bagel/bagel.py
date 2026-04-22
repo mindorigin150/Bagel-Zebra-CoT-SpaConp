@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import copy
-from typing import List, Tuple, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn.functional as F
@@ -16,6 +16,7 @@ from data.data_utils import (
     get_flattened_position_ids_extrapolate, 
     get_flattened_position_ids_interpolate,
     patchify, 
+    prepare_attention_mask_per_sample,
 )
 from .qwen2_navit import NaiveCache
 from .modeling_utils import MLPconnector, TimestepEmbedder, PositionEmbedding
@@ -238,6 +239,7 @@ class Bagel(PreTrainedModel):
         gen_smoothap_pairs: Optional[List[dict]] = None,
         # Loss config — controls which losses to compute
         loss_config: Optional[dict] = None,
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -331,17 +333,14 @@ class Bagel(PreTrainedModel):
             )
 
         _gs_cfg = _loss_cfg.get("gen_smoothap", {})
-        # Legacy configs may still set ``intermediate_layer`` from the old
-        # hidden-state implementation. It is intentionally ignored now because
-        # generation-side geometry supervision is applied on \hat{z}_0.
-        _intermediate_layer = None
+        # intermediate_hidden_staes: hidden_states of 25%, 50%, 75%
 
-        last_hidden_state, intermediate_hidden = self.language_model(
+        last_hidden_state, intermediate_hidden_states, intermediate_hidden_layers = self.language_model(
             packed_sequence=packed_sequence,
             sample_lens=sample_lens,
             attention_mask=attention_mask,
             packed_position_ids=packed_position_ids,
-            intermediate_layer_idx=_intermediate_layer,
+            intermediate_layer_indices=intermediate_layer_indices,
             **extra_inputs,
         )
 
@@ -405,6 +404,8 @@ class Bagel(PreTrainedModel):
         return dict(
             mse=mse, ce=ce,
             gen_smoothap=gen_smoothap_loss,
+            intermediate_hidden_states=intermediate_hidden_states,
+            intermediate_hidden_layers=intermediate_hidden_layers,
             _gen_smoothap_sim_stats=gen_smoothap_sim_stats,
             _gen_smoothap_ap_loss=gen_smoothap_ap_loss if _gs_enabled else None,
             _gen_smoothap_pos_reg=gen_smoothap_pos_reg if _gs_enabled else None,
@@ -468,6 +469,400 @@ class Bagel(PreTrainedModel):
             'pts3d_2': torch.cat([r['pts3d_2'] for r in results], 0),
         }
 
+    @staticmethod
+    def _build_probe_output(
+        last_hidden_state: torch.Tensor,
+        intermediate_hidden_states: Tuple[torch.Tensor, ...],
+        intermediate_hidden_layers: Tuple[int, ...],
+        token_index_map: Dict[str, torch.Tensor],
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Build the standard probe payload shared by all helper paths.
+
+        Every experiment-side adapter expects this shape so that static, joint,
+        and incremental extraction can reuse the same downstream pooling and
+        caching logic.
+        """
+        return {
+            "last_hidden_state": last_hidden_state,
+            "intermediate_hidden_states": intermediate_hidden_states,
+            "intermediate_hidden_layers": intermediate_hidden_layers,
+            "token_index_map": token_index_map,
+            "metadata": metadata or {},
+        }
+
+    def prepare_probe_sequence(
+        self,
+        sequence_plan: List[Dict[str, Any]],
+        tokenizer,
+        new_token_ids: Dict[str, int],
+        vit_transform=None,
+        vae_transform=None,
+        vae_model=None,
+    ) -> Dict[str, Any]:
+        """Translate a high-level probe plan into one packed model input.
+
+        `sequence_plan` is intentionally simple and experiment-facing. Each item
+        describes either a text segment, a `vit_image`, or a `vae_image`, and
+        may also annotate split boundaries / attention modes. This helper keeps
+        all packing details close to the model implementation so the
+        `experiments/probe` code does not need to duplicate token routing logic.
+        """
+        packed_text_ids: List[int] = []
+        packed_text_indexes: List[int] = []
+        packed_position_ids: List[int] = []
+        split_lens: List[int] = []
+        attn_modes: List[str] = []
+
+        packed_vit_tokens = []
+        packed_vit_position_ids = []
+        vit_token_seqlens: List[int] = []
+        packed_vit_token_indexes: List[int] = []
+
+        vae_image_tensors = []
+        patchified_vae_latent_shapes = []
+        packed_vae_position_ids = []
+        packed_timesteps: List[float] = []
+        packed_vae_token_indexes: List[int] = []
+
+        curr = 0
+        curr_rope_id = 0
+        sample_len = 0
+        curr_split_len = 0
+        curr_split_mode: Optional[str] = None
+        item_metadata = []
+
+        for item_index, item in enumerate(sequence_plan):
+            split_start = item.get("split_start", True)
+            split_end = item.get("split_end", True)
+            item_type = item["type"]
+
+            if split_start:
+                # A "split" here follows the existing Bagel attention-mask
+                # semantics. Different splits can use different attention modes,
+                # but items inside one split must agree on that mode.
+                curr_split_len = 0
+                curr_split_mode = None
+
+            if item_type == "text":
+                text = item.get("text", "")
+                token_ids = tokenizer.encode(text)
+                token_ids = [new_token_ids["bos_token_id"]] + token_ids + [new_token_ids["eos_token_id"]]
+                attn_mode = item.get("attn_mode", "causal")
+                item_token_indexes = list(range(curr, curr + len(token_ids)))
+                packed_text_ids.extend(token_ids)
+                packed_text_indexes.extend(item_token_indexes)
+                packed_position_ids.extend(range(curr_rope_id, curr_rope_id + len(token_ids)))
+                curr_rope_id += len(token_ids)
+                curr += len(token_ids)
+                curr_split_len += len(token_ids)
+
+            elif item_type == "vit_image":
+                if vit_transform is None:
+                    raise ValueError("vit_transform is required for vit_image probe items")
+                image_tensor = vit_transform(item["image"])
+                vit_tokens = patchify(image_tensor, self.vit_patch_size)
+                num_img_tokens = vit_tokens.shape[0]
+                attn_mode = item.get("attn_mode", "full")
+
+                # Probe extraction keeps the original image boundary tokens so
+                # hidden-state indexing matches the real model input layout.
+                packed_text_ids.append(new_token_ids["start_of_image"])
+                packed_text_indexes.append(curr)
+                curr += 1
+                curr_split_len += 1
+
+                item_token_indexes = list(range(curr, curr + num_img_tokens))
+                packed_vit_token_indexes.extend(item_token_indexes)
+                packed_vit_tokens.append(vit_tokens)
+                vit_token_seqlens.append(num_img_tokens)
+                packed_vit_position_ids.append(
+                    self.get_flattened_position_ids(
+                        image_tensor.size(1),
+                        image_tensor.size(2),
+                        self.vit_patch_size,
+                        max_num_patches_per_side=self.vit_max_num_patch_per_side,
+                    )
+                )
+                packed_position_ids.extend([curr_rope_id] * (num_img_tokens + 2))
+                curr += num_img_tokens
+                curr_split_len += num_img_tokens
+
+                packed_text_ids.append(new_token_ids["end_of_image"])
+                packed_text_indexes.append(curr)
+                curr += 1
+                curr_split_len += 1
+                curr_rope_id += int(item.get("rope_delta", 1))
+
+            elif item_type == "vae_image":
+                if vae_transform is None or vae_model is None:
+                    raise ValueError("vae_transform and vae_model are required for vae_image probe items")
+                image_tensor = vae_transform(item["image"])
+                vae_image_tensors.append(image_tensor)
+                timestep = float(item.get("timestep", 0.0))
+                attn_mode = item.get("attn_mode", "full" if timestep <= 0 else "noise")
+
+                # The VAE branch mirrors training-time packing: image boundary
+                # tokens surround a block of latent tokens whose length depends
+                # on the latent grid size.
+                packed_text_ids.append(new_token_ids["start_of_image"])
+                packed_text_indexes.append(curr)
+                curr += 1
+                curr_split_len += 1
+
+                H, W = image_tensor.shape[1:]
+                h = H // self.latent_downsample
+                w = W // self.latent_downsample
+                num_img_tokens = h * w
+                item_token_indexes = list(range(curr, curr + num_img_tokens))
+                packed_vae_token_indexes.extend(item_token_indexes)
+                patchified_vae_latent_shapes.append((h, w))
+                packed_vae_position_ids.append(
+                    self.get_flattened_position_ids(
+                        image_tensor.size(1),
+                        image_tensor.size(2),
+                        self.latent_downsample,
+                        max_num_patches_per_side=self.max_latent_size,
+                    )
+                )
+                packed_timesteps.extend([timestep] * num_img_tokens)
+                packed_position_ids.extend([curr_rope_id] * (num_img_tokens + 2))
+                curr += num_img_tokens
+                curr_split_len += num_img_tokens
+
+                packed_text_ids.append(new_token_ids["end_of_image"])
+                packed_text_indexes.append(curr)
+                curr += 1
+                curr_split_len += 1
+                curr_rope_id += int(item.get("rope_delta", 1))
+
+            else:
+                raise ValueError(f"Unsupported probe item type: {item_type}")
+
+            if curr_split_mode is None:
+                curr_split_mode = attn_mode
+            elif curr_split_mode != attn_mode:
+                # This constraint keeps the helper simple and aligned with the
+                # intended probe use cases. If later experiments really need
+                # mixed modes inside one split, the change should happen here
+                # rather than be worked around in experiment code.
+                raise ValueError(
+                    f"Mixed attention modes within one split are not supported: "
+                    f"{curr_split_mode} vs {attn_mode}"
+                )
+
+            item_metadata.append(
+                {
+                    "item_index": item_index,
+                    "type": item_type,
+                    "token_indexes": item_token_indexes,
+                    "attn_mode": attn_mode,
+                    "timestep": item.get("timestep"),
+                    "frame_name": item.get("frame_name"),
+                    "view_id": item.get("view_id"),
+                }
+            )
+
+            if split_end:
+                split_lens.append(curr_split_len)
+                attn_modes.append(curr_split_mode or attn_mode)
+                sample_len += curr_split_len
+
+        attention_mask = [prepare_attention_mask_per_sample(split_lens, attn_modes)]
+
+        packed_text_ids_tensor = torch.tensor(packed_text_ids, dtype=torch.long)
+        packed_text_indexes_tensor = torch.tensor(packed_text_indexes, dtype=torch.long)
+        packed_position_ids_tensor = torch.tensor(packed_position_ids, dtype=torch.long)
+
+        packed_sequence = self.language_model.model.embed_tokens(packed_text_ids_tensor).new_zeros(
+            (sample_len, self.hidden_size)
+        )
+        packed_sequence[packed_text_indexes_tensor] = self.language_model.model.embed_tokens(
+            packed_text_ids_tensor
+        )
+
+        token_index_map: Dict[str, torch.Tensor] = {"text": packed_text_indexes_tensor}
+
+        if packed_vit_tokens:
+            vit_token_seqlens_tensor = torch.tensor(vit_token_seqlens, dtype=torch.int)
+            packed_vit_tokens_tensor = torch.cat(packed_vit_tokens, dim=0)
+            packed_vit_position_ids_tensor = torch.cat(packed_vit_position_ids, dim=0)
+            packed_vit_token_indexes_tensor = torch.tensor(packed_vit_token_indexes, dtype=torch.long)
+
+            cu_seqlens = torch.nn.functional.pad(torch.cumsum(vit_token_seqlens_tensor, dim=0), (1, 0))
+            cu_seqlens = cu_seqlens.to(torch.int32)
+            max_seqlen = torch.max(vit_token_seqlens_tensor).item()
+            packed_vit_token_embed = self.vit_model(
+                packed_pixel_values=packed_vit_tokens_tensor,
+                packed_flattened_position_ids=packed_vit_position_ids_tensor,
+                cu_seqlens=cu_seqlens,
+                max_seqlen=max_seqlen,
+            )
+            packed_vit_token_embed = self.connector(packed_vit_token_embed)
+            packed_vit_token_embed = packed_vit_token_embed + self.vit_pos_embed(
+                packed_vit_position_ids_tensor
+            )
+            if packed_vit_token_embed.dtype != packed_sequence.dtype:
+                packed_vit_token_embed = packed_vit_token_embed.to(packed_sequence.dtype)
+            packed_sequence[packed_vit_token_indexes_tensor] = packed_vit_token_embed
+            token_index_map["vit"] = packed_vit_token_indexes_tensor
+
+        packed_latent_clean = None
+        packed_noisy_latent = None
+        packed_timesteps_tensor = None
+        if vae_image_tensors:
+            # VAE encoding uses padded images, exactly like the regular code
+            # paths, so probe extraction sees the same latent layout the model
+            # would normally consume.
+            image_sizes = [item.shape for item in vae_image_tensors]
+            max_image_size = [max(item) for item in list(zip(*image_sizes))]
+            padded_images = torch.zeros(size=(len(vae_image_tensors), *max_image_size))
+            for image_index, image_tensor in enumerate(vae_image_tensors):
+                padded_images[image_index, :, :image_tensor.shape[1], :image_tensor.shape[2]] = image_tensor
+            vae_device = next(vae_model.parameters()).device
+            padded_images = padded_images.to(device=vae_device)
+
+            padded_latent = vae_model.encode(padded_images)
+            p = self.latent_patch_size
+            packed_latent = []
+            for latent, (h, w) in zip(padded_latent, patchified_vae_latent_shapes):
+                latent = latent[:, :h * p, :w * p].reshape(self.latent_channel, h, p, w, p)
+                latent = torch.einsum("chpwq->hwpqc", latent).reshape(-1, p * p * self.latent_channel)
+                packed_latent.append(latent)
+            packed_latent_clean = torch.cat(packed_latent, dim=0).to(device=packed_sequence.device)
+            packed_timesteps_tensor = torch.tensor(
+                packed_timesteps,
+                dtype=torch.float32,
+                device=packed_sequence.device,
+            )
+            shifted_timesteps = torch.sigmoid(packed_timesteps_tensor)
+            shifted_timesteps = self.timestep_shift * shifted_timesteps / (
+                1 + (self.timestep_shift - 1) * shifted_timesteps
+            )
+            noise = torch.randn_like(packed_latent_clean)
+            packed_noisy_latent = (
+                (1 - shifted_timesteps[:, None]) * packed_latent_clean
+                + shifted_timesteps[:, None] * noise
+            )
+            packed_vae_position_ids_tensor = torch.cat(packed_vae_position_ids, dim=0).to(device=packed_sequence.device)
+            packed_vae_token_indexes_tensor = torch.tensor(
+                packed_vae_token_indexes,
+                dtype=torch.long,
+                device=packed_sequence.device,
+            )
+            packed_latent_inputs = (
+                self.vae2llm(packed_noisy_latent)
+                + self.time_embedder(shifted_timesteps)
+                + self.latent_pos_embed(packed_vae_position_ids_tensor)
+            )
+            if packed_latent_inputs.dtype != packed_sequence.dtype:
+                packed_latent_inputs = packed_latent_inputs.to(packed_sequence.dtype)
+            packed_sequence[packed_vae_token_indexes_tensor] = packed_latent_inputs
+            token_index_map["vae"] = packed_vae_token_indexes_tensor
+        else:
+            packed_vae_position_ids_tensor = None
+            packed_vae_token_indexes_tensor = None
+
+        return {
+            "packed_sequence": packed_sequence,
+            "sample_lens": [sample_len],
+            "attention_mask": attention_mask,
+            "packed_position_ids": packed_position_ids_tensor,
+            "split_lens": split_lens,
+            "attn_modes": attn_modes,
+            "token_index_map": token_index_map,
+            "item_metadata": item_metadata,
+            "packed_vae_noisy_latent": packed_noisy_latent,
+            "packed_vae_position_ids": packed_vae_position_ids_tensor,
+            "packed_timesteps": packed_timesteps_tensor,
+            "patchified_vae_latent_shapes": patchified_vae_latent_shapes,
+        }
+
+    @torch.no_grad()
+    def forward_probe_sequence(
+        self,
+        sequence_plan: List[Dict[str, Any]],
+        tokenizer,
+        new_token_ids: Dict[str, int],
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
+        vit_transform=None,
+        vae_transform=None,
+        vae_model=None,
+    ) -> Dict[str, Any]:
+        """Execute a one-shot packed probe forward pass.
+
+        This helper is the preferred entry point for static and joint probes.
+        The experiment code passes a high-level `sequence_plan`; this function
+        handles packing, device transfer, optional MoT routing, and payload
+        formatting.
+        """
+        probe_inputs = self.prepare_probe_sequence(
+            sequence_plan=sequence_plan,
+            tokenizer=tokenizer,
+            new_token_ids=new_token_ids,
+            vit_transform=vit_transform,
+            vae_transform=vae_transform,
+            vae_model=vae_model,
+        )
+        device = next(self.parameters()).device
+        packed_sequence = probe_inputs["packed_sequence"].to(device)
+        packed_position_ids = probe_inputs["packed_position_ids"].to(device)
+        attention_mask = [item.to(device) for item in probe_inputs["attention_mask"]]
+        token_index_map = {
+            key: value.to(device)
+            for key, value in probe_inputs["token_index_map"].items()
+        }
+
+        extra_inputs = {}
+        if self.use_moe and "vae" in token_index_map:
+            # Understanding tokens are text + optional ViT tokens; generation
+            # tokens are VAE tokens. This mirrors the existing MoT routing.
+            packed_und_token_indexes = token_index_map["text"]
+            if "vit" in token_index_map:
+                packed_und_token_indexes = torch.cat(
+                    [packed_und_token_indexes, token_index_map["vit"]],
+                    dim=0,
+                )
+            extra_inputs.update(
+                packed_und_token_indexes=packed_und_token_indexes,
+                packed_gen_token_indexes=token_index_map["vae"],
+            )
+
+        # One-shot probe extraction needs the packed train-style semantics
+        # rather than the cache-style inference semantics. We therefore switch
+        # only the language model into train mode temporarily, while still
+        # running under `torch.no_grad()`.
+        was_training = self.language_model.training
+        self.language_model.train()
+        try:
+            last_hidden_state, intermediate_hidden_states, intermediate_hidden_layers = self.language_model(
+                packed_sequence=packed_sequence,
+                sample_lens=probe_inputs["sample_lens"],
+                attention_mask=attention_mask,
+                packed_position_ids=packed_position_ids,
+                intermediate_layer_indices=intermediate_layer_indices,
+                **extra_inputs,
+            )
+        finally:
+            self.language_model.train(was_training)
+
+        metadata = {
+            "split_lens": probe_inputs["split_lens"],
+            "attn_modes": probe_inputs["attn_modes"],
+            "item_metadata": probe_inputs["item_metadata"],
+            "packed_vae_noisy_latent": probe_inputs["packed_vae_noisy_latent"],
+            "packed_vae_position_ids": probe_inputs["packed_vae_position_ids"],
+            "packed_timesteps": probe_inputs["packed_timesteps"],
+            "patchified_vae_latent_shapes": probe_inputs["patchified_vae_latent_shapes"],
+        }
+        return self._build_probe_output(
+            last_hidden_state=last_hidden_state,
+            intermediate_hidden_states=intermediate_hidden_states,
+            intermediate_hidden_layers=intermediate_hidden_layers,
+            token_index_map=token_index_map,
+            metadata=metadata,
+        )
+
 
     def prepare_prompts(self, curr_kvlens, curr_rope, prompts, tokenizer, new_token_ids):
         packed_text_ids = list()
@@ -513,7 +908,15 @@ class Bagel(PreTrainedModel):
         packed_text_indexes: torch.LongTensor,
         packed_key_value_indexes: torch.LongTensor,
         key_values_lens: torch.IntTensor,
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
+        return_probe_outputs: bool = False,
     ):
+        """Update the KV cache with prompt/text tokens.
+
+        When `return_probe_outputs=True`, this becomes a probe-friendly wrapper
+        around the normal cache update path and returns both the updated cache
+        and the query-token hidden states for the current text segment.
+        """
         packed_text_embedding = self.language_model.model.embed_tokens(packed_text_ids)
 
         extra_inputs = {}
@@ -530,10 +933,19 @@ class Bagel(PreTrainedModel):
             key_values_lens=key_values_lens,
             update_past_key_values=True,
             is_causal=True,
+            intermediate_layer_indices=intermediate_layer_indices,
             **extra_inputs,
         )
         past_key_values = output.past_key_values
 
+        if return_probe_outputs:
+            return past_key_values, self._build_probe_output(
+                last_hidden_state=output.packed_query_sequence,
+                intermediate_hidden_states=output.intermediate_hidden_states or tuple(),
+                intermediate_hidden_layers=output.intermediate_hidden_layers or tuple(),
+                token_index_map={"text": packed_text_indexes},
+                metadata={"query_lens": text_token_lens},
+            )
         return past_key_values
 
     def prepare_vit_images(self, curr_kvlens, curr_rope, images, transforms, new_token_ids):
@@ -613,7 +1025,15 @@ class Bagel(PreTrainedModel):
         packed_indexes: torch.LongTensor,
         packed_key_value_indexes: torch.LongTensor,
         key_values_lens: torch.IntTensor,
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
+        return_probe_outputs: bool = False,
     ):
+        """Update the KV cache with a ViT image block.
+
+        This is the incremental-probe counterpart of `forward_probe_sequence`
+        for the understanding branch. The emitted hidden states correspond only
+        to the current image block plus its boundary tokens.
+        """
         packed_text_embedding = self.language_model.model.embed_tokens(packed_text_ids)
         packed_sequence = packed_text_embedding.new_zeros((sum(packed_seqlens), self.hidden_size))
         packed_sequence[packed_text_indexes] = packed_text_embedding
@@ -648,10 +1068,25 @@ class Bagel(PreTrainedModel):
             key_values_lens=key_values_lens,
             update_past_key_values=True,
             is_causal=False,
+            intermediate_layer_indices=intermediate_layer_indices,
             **extra_inputs,
         )
         past_key_values = output.past_key_values
 
+        if return_probe_outputs:
+            return past_key_values, self._build_probe_output(
+                last_hidden_state=output.packed_query_sequence,
+                intermediate_hidden_states=output.intermediate_hidden_states or tuple(),
+                intermediate_hidden_layers=output.intermediate_hidden_layers or tuple(),
+                token_index_map={
+                    "text": packed_text_indexes,
+                    "vit": packed_vit_token_indexes,
+                },
+                metadata={
+                    "query_lens": packed_seqlens,
+                    "packed_vit_position_ids": packed_vit_position_ids,
+                },
+            )
         return past_key_values
 
     def prepare_vae_images(self, curr_kvlens, curr_rope, images, transforms, new_token_ids, timestep=0):
@@ -744,11 +1179,21 @@ class Bagel(PreTrainedModel):
         packed_indexes: torch.LongTensor,
         key_values_lens: torch.IntTensor,
         packed_key_value_indexes: torch.Tensor,
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
+        return_probe_outputs: bool = False,
     ):
+        """Update the KV cache with a VAE latent block.
+
+        When probe outputs are requested, the returned payload contains the
+        current VAE-token hidden states together with the timestep and layout
+        metadata needed by experiment code.
+        """
         packed_text_embedding = self.language_model.model.embed_tokens(packed_text_ids)
         packed_sequence = packed_text_embedding.new_zeros((sum(packed_seqlens), self.hidden_size))
         packed_sequence[packed_text_indexes] = packed_text_embedding
 
+        vae_device = next(vae_model.parameters()).device
+        padded_images = padded_images.to(device=vae_device)
         padded_latent = vae_model.encode(padded_images)
 
         p = self.latent_patch_size
@@ -757,7 +1202,11 @@ class Bagel(PreTrainedModel):
             latent = latent[:, :h * p, :w * p].reshape(self.latent_channel, h, p, w, p)
             latent = torch.einsum("chpwq->hwpqc", latent).reshape(-1, p * p * self.latent_channel)
             packed_latent.append(latent)
-        packed_latent = torch.cat(packed_latent, dim=0)
+        packed_latent = torch.cat(packed_latent, dim=0).to(device=packed_sequence.device)
+        packed_vae_position_ids = packed_vae_position_ids.to(device=packed_sequence.device)
+        packed_timesteps = packed_timesteps.to(device=packed_sequence.device)
+        packed_vae_token_indexes = packed_vae_token_indexes.to(device=packed_sequence.device)
+        packed_text_indexes = packed_text_indexes.to(device=packed_sequence.device)
         packed_pos_embed = self.latent_pos_embed(packed_vae_position_ids)
         packed_timestep_embeds = self.time_embedder(packed_timesteps)
         packed_latent = self.vae2llm(packed_latent) + packed_timestep_embeds + packed_pos_embed
@@ -783,10 +1232,27 @@ class Bagel(PreTrainedModel):
             packed_key_value_indexes=packed_key_value_indexes,
             update_past_key_values=True,
             is_causal=False,
+            intermediate_layer_indices=intermediate_layer_indices,
             **extra_inputs,
         )
         past_key_values = output.past_key_values
 
+        if return_probe_outputs:
+            return past_key_values, self._build_probe_output(
+                last_hidden_state=output.packed_query_sequence,
+                intermediate_hidden_states=output.intermediate_hidden_states or tuple(),
+                intermediate_hidden_layers=output.intermediate_hidden_layers or tuple(),
+                token_index_map={
+                    "text": packed_text_indexes,
+                    "vae": packed_vae_token_indexes,
+                },
+                metadata={
+                    "query_lens": packed_seqlens,
+                    "packed_timesteps": packed_timesteps,
+                    "packed_vae_position_ids": packed_vae_position_ids,
+                    "patchified_vae_latent_shapes": patchified_vae_latent_shapes,
+                },
+            )
         return past_key_values
 
     def prepare_vae_latent(self, curr_kvlens, curr_rope, image_sizes, new_token_ids):
@@ -1000,6 +1466,8 @@ class Bagel(PreTrainedModel):
         cfg_img_past_key_values: Optional[NaiveCache] = None,
         cfg_img_packed_key_value_indexes: Optional[torch.LongTensor] = None,
         cfg_type: str = "parallel",
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
+        return_probe_outputs: bool = False,
     ):
         packed_text_embedding = self.language_model.model.embed_tokens(packed_text_ids)
         packed_sequence = packed_text_embedding.new_zeros((sum(packed_seqlens), self.hidden_size))
@@ -1031,6 +1499,7 @@ class Bagel(PreTrainedModel):
             packed_key_value_indexes=packed_key_value_indexes,
             update_past_key_values=False,
             is_causal=False,
+            intermediate_layer_indices=intermediate_layer_indices,
             **extra_inputs,
         )
         v_t = self.llm2vae(output.packed_query_sequence)
@@ -1102,6 +1571,23 @@ class Bagel(PreTrainedModel):
             # No CFG
             pass
 
+        if return_probe_outputs:
+            return {
+                "velocity": v_t,
+                "probe_output": self._build_probe_output(
+                    last_hidden_state=output.packed_query_sequence,
+                    intermediate_hidden_states=output.intermediate_hidden_states or tuple(),
+                    intermediate_hidden_layers=output.intermediate_hidden_layers or tuple(),
+                    token_index_map={
+                        "text": packed_text_indexes,
+                        "vae": packed_vae_token_indexes,
+                    },
+                    metadata={
+                        "packed_timesteps": timestep,
+                        "packed_vae_position_ids": packed_vae_position_ids,
+                    },
+                ),
+            }
         return v_t
 
     def prepare_start_tokens(self, curr_kvlens, curr_rope, new_token_ids):

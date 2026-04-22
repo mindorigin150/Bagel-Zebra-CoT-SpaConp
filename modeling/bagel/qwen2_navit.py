@@ -220,8 +220,48 @@ class NaiveCache:
 
 @dataclass
 class BaseNavitOutputWithPast(ModelOutput):
+    """Inference output used by cache-style probing.
+
+    `packed_query_sequence` is the normalized hidden state of the current query
+    tokens only. Cached tokens stay inside `past_key_values`; they are not
+    re-emitted here.
+
+    `intermediate_hidden_states` follows the same convention: each tensor stores
+    the hidden state of the current query sequence after the requested decoder
+    layer and before the final output norm.
+    """
     packed_query_sequence: torch.FloatTensor = None
     past_key_values: Optional[NaiveCache] = None
+    intermediate_hidden_states: Optional[Tuple[torch.FloatTensor, ...]] = None
+    intermediate_hidden_layers: Optional[Tuple[int, ...]] = None
+
+
+def normalize_intermediate_layer_indices(
+    intermediate_layer_indices: Optional[List[int] | Tuple[int, ...]],
+    num_layers: int,
+) -> Tuple[int, ...]:
+    """Normalize requested capture layers into a sorted, unique tuple.
+
+    The probe code passes human-selected layer ids such as `(6, 13, 20)`.
+    Keeping the normalization in one place guarantees that both train-style and
+    inference-style code paths interpret the request identically.
+    """
+    if intermediate_layer_indices is None:
+        return tuple()
+
+    normalized = []
+    seen = set()
+    for layer_idx in intermediate_layer_indices:
+        layer_idx = int(layer_idx)
+        if layer_idx < 0 or layer_idx >= num_layers:
+            raise ValueError(
+                f"intermediate layer index {layer_idx} is out of range for {num_layers} layers"
+            )
+        if layer_idx in seen:
+            continue
+        seen.add(layer_idx)
+        normalized.append(layer_idx)
+    return tuple(sorted(normalized))
 
 
 def pad_sequence(tensor, pad_size):
@@ -634,7 +674,7 @@ class Qwen2DecoderLayer(nn.Module):
         packed_sequence = self.input_layernorm(packed_sequence)
 
         # Self Attention
-        packed_sequence = self.self_attn(
+        packed_sequence = self.self_attn.forward_train(
             packed_sequence=packed_sequence,
             sample_lens=sample_lens,
             attention_mask=attention_mask,
@@ -731,7 +771,7 @@ class Qwen2MoTDecoderLayer(nn.Module):
         packed_sequence_[packed_gen_token_indexes] = self.input_layernorm_moe_gen(packed_sequence[packed_gen_token_indexes])
 
         # Self Attention
-        packed_sequence_ = self.self_attn(
+        packed_sequence_ = self.self_attn.forward_train(
             packed_sequence=packed_sequence_,
             sample_lens=sample_lens,
             attention_mask=attention_mask,
@@ -853,7 +893,7 @@ class Qwen2MoEDecoderLayer(nn.Module):
         packed_sequence = self.input_layernorm(packed_sequence)
 
         # Self Attention
-        packed_sequence = self.self_attn(
+        packed_sequence = self.self_attn.forward_train(
             packed_sequence=packed_sequence,
             sample_lens=sample_lens,
             attention_mask=attention_mask,
@@ -965,8 +1005,15 @@ class Qwen2Model(Qwen2PreTrainedModel):
         packed_position_ids: torch.Tensor,
         packed_und_token_indexes: Optional[torch.LongTensor] = None,
         packed_gen_token_indexes: Optional[torch.LongTensor] = None,
-        intermediate_layer_idx: Optional[int] = None,
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
     ):
+        """Run the full packed forward pass and optionally capture layer states.
+
+        The returned intermediate states are collected after each decoder layer
+        and before the final norm. This is the probe-facing representation we
+        want because it reflects the decoder block output directly, without
+        mixing in the final normalization step.
+        """
 
         if self.config.freeze_und:
             packed_sequence[packed_und_token_indexes] = packed_sequence[packed_und_token_indexes].detach()
@@ -987,17 +1034,26 @@ class Qwen2Model(Qwen2PreTrainedModel):
                 packed_gen_token_indexes=packed_gen_token_indexes,
             )
 
-        intermediate_hidden = None
+        captured_layers = normalize_intermediate_layer_indices(
+            intermediate_layer_indices,
+            len(self.layers),
+        )
+        capture_layer_set = set(captured_layers)
+        intermediate_hidden_states = []
         for layer_idx, decoder_layer in enumerate(self.layers):
-            packed_sequence = decoder_layer(
+            packed_sequence = decoder_layer.forward_train(
                 packed_sequence=packed_sequence,
                 sample_lens=sample_lens,
                 attention_mask=attention_mask,
                 packed_position_embeddings=packed_position_embeddings,
                 **extra_inputs
             )
-            if intermediate_layer_idx is not None and layer_idx == intermediate_layer_idx:
-                intermediate_hidden = packed_sequence
+            # Store only the requested checkpoints. We keep references to the
+            # per-layer tensors directly instead of stacking them here so the
+            # model-side API does not impose an extra copy or contiguous-memory
+            # requirement on every caller.
+            if layer_idx in capture_layer_set:
+                intermediate_hidden_states.append(packed_sequence)
 
         if self.use_moe:
             packed_sequence_ = torch.zeros_like(packed_sequence)
@@ -1005,9 +1061,9 @@ class Qwen2Model(Qwen2PreTrainedModel):
             if self.config.freeze_und:
                 packed_sequence_[packed_und_token_indexes] = packed_sequence_[packed_und_token_indexes].detach()
             packed_sequence_[packed_gen_token_indexes] = self.norm_moe_gen(packed_sequence[packed_gen_token_indexes])
-            return packed_sequence_, intermediate_hidden
+            return packed_sequence_, tuple(intermediate_hidden_states), captured_layers
         else:
-            return self.norm(packed_sequence), intermediate_hidden
+            return self.norm(packed_sequence), tuple(intermediate_hidden_states), captured_layers
 
     def forward_inference(
         self,
@@ -1023,7 +1079,15 @@ class Qwen2Model(Qwen2PreTrainedModel):
         mode="und",
         packed_vae_token_indexes=None,
         packed_text_indexes=None,
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
     ) -> BaseNavitOutputWithPast:
+        """Run cache-aware inference and optionally expose query-side layer states.
+
+        This code path mirrors autoregressive / cache-style generation semantics:
+        previously seen tokens live in `past_key_values`, and only the current
+        query tokens are recomputed. Probe code can therefore study how the
+        representation of *new* tokens changes as more context is appended.
+        """
 
         # create position embeddings to be shared across the decoder layers
         cos, sin = self.rotary_emb(packed_query_sequence, packed_query_position_ids.unsqueeze(0))
@@ -1042,7 +1106,17 @@ class Qwen2Model(Qwen2PreTrainedModel):
                     packed_text_indexes=packed_text_indexes,
                 )
 
+        captured_layers = normalize_intermediate_layer_indices(
+            intermediate_layer_indices,
+            len(self.layers),
+        )
+        capture_layer_set = set(captured_layers)
+        intermediate_hidden_states = []
         for decoder_layer in self.layers:
+            # `self.layers` is homogeneous in this implementation, but reading
+            # the layer id from the attention module keeps the capture logic
+            # robust to partial wrappers or future refactors.
+            layer_idx = decoder_layer.self_attn.layer_idx
             packed_query_sequence, past_key_values = decoder_layer(
                 packed_query_sequence=packed_query_sequence,
                 query_lens=query_lens,
@@ -1055,6 +1129,10 @@ class Qwen2Model(Qwen2PreTrainedModel):
                 is_causal=is_causal,
                 **extra_inputs,
             )
+            # Just like the train-style path, capture happens before the final
+            # norm so that train and inference probes observe comparable states.
+            if layer_idx in capture_layer_set:
+                intermediate_hidden_states.append(packed_query_sequence)
 
         if self.use_moe:
             if mode == "und":
@@ -1070,6 +1148,8 @@ class Qwen2Model(Qwen2PreTrainedModel):
         return BaseNavitOutputWithPast(
             packed_query_sequence=packed_query_sequence,
             past_key_values=past_key_values,
+            intermediate_hidden_states=tuple(intermediate_hidden_states),
+            intermediate_hidden_layers=captured_layers,
         )
 
 
@@ -1123,17 +1203,20 @@ class Qwen2ForCausalLM(Qwen2PreTrainedModel):
         packed_position_ids: torch.Tensor,
         packed_und_token_indexes: Optional[torch.LongTensor] = None,
         packed_gen_token_indexes: Optional[torch.LongTensor] = None,
-        intermediate_layer_idx: Optional[int] = None,
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
     ):
 
-        outputs = self.model(
+        # Probe and packed training-style callers may invoke this helper while
+        # the outer module is in eval mode. Call `forward_train` explicitly so
+        # we do not get redirected into `Qwen2Model.forward_inference`.
+        outputs = self.model.forward_train(
             packed_sequence=packed_sequence,
             sample_lens=sample_lens,
             packed_position_ids=packed_position_ids,
             attention_mask=attention_mask,
             packed_und_token_indexes=packed_und_token_indexes,
             packed_gen_token_indexes=packed_gen_token_indexes,
-            intermediate_layer_idx=intermediate_layer_idx,
+            intermediate_layer_indices=intermediate_layer_indices,
         )
         return outputs
 
@@ -1151,6 +1234,7 @@ class Qwen2ForCausalLM(Qwen2PreTrainedModel):
         mode="und",
         packed_vae_token_indexes=None,
         packed_text_indexes=None,
+        intermediate_layer_indices: Optional[Tuple[int, ...]] = None,
     ) -> BaseNavitOutputWithPast:
 
         outputs = self.model(
@@ -1166,6 +1250,7 @@ class Qwen2ForCausalLM(Qwen2PreTrainedModel):
             mode=mode,
             packed_vae_token_indexes=packed_vae_token_indexes,
             packed_text_indexes=packed_text_indexes,
+            intermediate_layer_indices=intermediate_layer_indices,
         )
 
         return outputs

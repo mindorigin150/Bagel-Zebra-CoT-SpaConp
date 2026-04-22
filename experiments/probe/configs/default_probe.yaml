@@ -1,0 +1,73 @@
+model:
+  model_path: /data2/models/BAGEL-7B-MoT
+  weights_name: model_bf16.safetensors
+  dtype: bfloat16
+  device_map: auto
+  mode: bf16
+
+data:
+  backend: co3d_parquet
+  dataset_root: experiments/probe/datasets/co3d_parquet
+  splits:
+    - train
+    - val
+    - test
+  image_variant: image
+
+extraction:
+  prompt: ""
+  layer_indices: [6, 13, 20]
+  # token_groups 只表示要从哪些 token family 的 intermediate hidden states 做 pooling。
+  # 这里不再包含任何 latent projection 或 clean_latent readout。
+  token_groups: [vit, vae]
+  timestep: 0.0
+  pooling: mean
+  cache_dir: experiments/probe/cache/features
+  context_size: 4
+  incremental_order: [vit, vae]
+
+existence:
+  split: test
+  negative_strategy: same_category
+  hard_negative_limit: 8
+  large_gap_min_deg: 120.0
+  medium_gap_min_deg: 90.0
+  small_gap_max_deg: 40.0
+
+linear_probe:
+  split: train
+  eval_split: test
+  epochs: 20
+  batch_size: 128
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  hidden_dim: 0
+
+decoupling:
+  train_split: train
+  eval_split: test
+  layer_index: 13
+  token_group: vae
+  input_type: pooled
+  model_dim: 512
+  num_heads: 8
+  num_layers: 2
+  mlp_ratio: 2.0
+  output_dim: 256
+  batch_size: 16
+  epochs: 10
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-4
+  align_weight: 1.0
+  pose_weight: 1.0
+  num_pose_bins: 8
+
+incremental:
+  split: test
+  max_context_size: 4
+  orders:
+    - [vit]
+    - [vit, vae]
+
+report:
+  output_dir: experiments/probe/reports
