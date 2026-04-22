@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -14,7 +15,7 @@ from experiments.probe.utils import ensure_tuple
 
 def build_extraction_spec(
     config: dict[str, Any],
-    forward_semantics: str = "single_view_static",
+    forward_semantics: str | None = None,
     overrides: dict[str, Any] | None = None,
 ) -> ExtractionSpec:
     """Build a concrete `ExtractionSpec` from config plus local overrides."""
@@ -22,19 +23,28 @@ def build_extraction_spec(
     if overrides:
         extraction_cfg.update(overrides)
 
+    resolved_forward_semantics = str(
+        extraction_cfg.get("forward_semantics", forward_semantics or "single_view_static")
+    )
     return ExtractionSpec(
-        forward_semantics=forward_semantics,
+        forward_semantics=resolved_forward_semantics,
         layer_indices=tuple(int(item) for item in extraction_cfg.get("layer_indices", [])),
         token_groups=tuple(str(item) for item in extraction_cfg.get("token_groups", ("vit", "vae"))),
         timestep=extraction_cfg.get("timestep", 0.0),
         pooling=str(extraction_cfg.get("pooling", "mean")),
         prompt=str(extraction_cfg.get("prompt", "")),
+        protocol_name=str(extraction_cfg.get("protocol_name", resolved_forward_semantics)),
         context_size=extraction_cfg.get("context_size"),
         use_vit=bool(extraction_cfg.get("use_vit", True)),
         use_vae=bool(extraction_cfg.get("use_vae", True)),
         vae_attn_mode=extraction_cfg.get("vae_attn_mode"),
         image_variant=str(extraction_cfg.get("image_variant", config.get("data", {}).get("image_variant", "image"))),
         incremental_order=tuple(str(item) for item in extraction_cfg.get("incremental_order", ("vit", "vae"))),
+        query_modality=(
+            str(extraction_cfg.get("query_modality"))
+            if extraction_cfg.get("query_modality") is not None
+            else None
+        ),
     )
 
 
@@ -46,14 +56,24 @@ def build_feature_key(
     context_size: int | None = None,
 ) -> FeatureKey:
     """Construct a cache key that fully identifies one extraction request."""
+    prompt_hash = "none"
+    if spec.prompt:
+        prompt_hash = hashlib.sha1(spec.prompt.encode("utf-8")).hexdigest()[:10]
     return FeatureKey(
         frame_id=frame_id,
         data_backend=str(data_backend),
+        protocol_name=spec.protocol_name,
         forward_semantics=spec.forward_semantics,
         image_variant=spec.image_variant,
         timestep=spec.timestep,
         layer_indices=spec.layer_indices,
         token_groups=spec.token_groups,
+        use_vit=spec.use_vit,
+        use_vae=spec.use_vae,
+        vae_attn_mode=spec.vae_attn_mode,
+        incremental_order=spec.incremental_order,
+        query_modality=spec.query_modality,
+        prompt_hash=prompt_hash,
         pooling=spec.pooling,
         context_size=context_size if context_size is not None else spec.context_size,
         suffix=suffix,
@@ -122,12 +142,19 @@ def save_encoded_feature(
         "slot_index": frame.slot_index,
         "relative_yaw_deg": frame.relative_yaw_deg,
         "target_yaw_deg": frame.target_yaw_deg,
+        "protocol_name": feature_key.protocol_name,
         "forward_semantics": encoded.forward_semantics,
         "mode": encoded.mode,
         "layer_module": encoded.layer_module,
         "intermediate_hidden_layers": tuple(int(item) for item in encoded.intermediate_hidden_layers),
         "token_groups": tuple(token_groups),
         "pooling": feature_key.pooling,
+        "use_vit": feature_key.use_vit,
+        "use_vae": feature_key.use_vae,
+        "vae_attn_mode": feature_key.vae_attn_mode,
+        "incremental_order": tuple(feature_key.incremental_order),
+        "query_modality": feature_key.query_modality,
+        "prompt_hash": feature_key.prompt_hash,
     }
 
     if feature_key.pooling == "mean":

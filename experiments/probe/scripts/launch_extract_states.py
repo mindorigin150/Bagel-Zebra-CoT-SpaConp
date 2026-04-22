@@ -36,7 +36,7 @@ def _merge_manifests(report_root: Path, mode: str, split: str | None, shard_coun
             for rank in range(shard_count)
         ]
         merged_path = extraction_root / "static_manifest.json"
-    else:
+    elif mode == "joint":
         if split is None:
             raise ValueError("split is required when merging joint manifests")
         shard_paths = [
@@ -44,6 +44,14 @@ def _merge_manifests(report_root: Path, mode: str, split: str | None, shard_coun
             for rank in range(shard_count)
         ]
         merged_path = extraction_root / f"joint_manifest_{split}.json"
+    elif mode == "incremental":
+        shard_paths = [
+            extraction_root / f"incremental_manifest.rank{rank:02d}-of-{shard_count:02d}.json"
+            for rank in range(shard_count)
+        ]
+        merged_path = extraction_root / "incremental_manifest.json"
+    else:
+        raise ValueError(f"Unsupported extraction mode: {mode}")
 
     merged_records = []
     num_saved = 0
@@ -84,7 +92,7 @@ def _stream_process_output(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Launch multi-GPU sharded extraction workers")
     parser.add_argument("--config", default="experiments/probe/configs/default_probe.yaml")
-    parser.add_argument("--mode", choices=("static", "joint"), default="static")
+    parser.add_argument("--mode", choices=("static", "joint", "incremental"), default="static")
     parser.add_argument("--split", default=None)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--context-size", type=int, default=None)

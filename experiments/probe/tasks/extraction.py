@@ -29,6 +29,14 @@ def _shard_sequence(items: Sequence[Any], shard_rank: int, shard_count: int) -> 
     return list(items[shard_rank::shard_count])
 
 
+def _select_incremental_state(outputs, context_size: int, modality: str):
+    """Pick the latest incremental state matching one context size and modality."""
+    for encoded in reversed(outputs):
+        if encoded.metadata.get("context_size") == context_size and encoded.metadata.get("modality") == modality:
+            return encoded
+    return None
+
+
 def extract_static_features(
     config: dict[str, Any],
     adapter: ProbeBackboneAdapter,
@@ -176,6 +184,87 @@ def extract_joint_features(
         manifest_name = f"joint_manifest_{split}.rank{shard_rank:02d}-of-{shard_count:02d}.json"
     else:
         manifest_name = f"joint_manifest_{split}.json"
+    manifest_path = Path(config["report"]["output_dir"]) / "extraction" / manifest_name
+    dump_json(manifest_path, manifest)
+    return manifest
+
+
+def extract_incremental_features(
+    config: dict[str, Any],
+    adapter: ProbeBackboneAdapter,
+    splits: Iterable[str] | None = None,
+    overwrite: bool = False,
+    shard_rank: int = 0,
+    shard_count: int = 1,
+) -> dict[str, Any]:
+    """Extract one incremental probe state per frame.
+
+    The current stage-1 experiments use `context_size=1`, so each frame is
+    treated as one single-view context whose final query state is selected by
+    `query_modality`.
+    """
+    dataset_index = load_dataset_index(
+        config["data"]["dataset_root"],
+        splits=splits or config["data"].get("splits"),
+        backend=config["data"].get("backend"),
+    )
+    spec = build_extraction_spec(config, forward_semantics="incremental_cache")
+    if not spec.query_modality:
+        raise ValueError("Incremental extraction requires extraction.query_modality to be set")
+    cache = get_cache(config)
+    token_groups = ensure_token_groups(spec)
+
+    manifest: dict[str, Any] = {
+        "task": "extract_incremental_features",
+        "forward_semantics": spec.forward_semantics,
+        "protocol_name": spec.protocol_name,
+        "query_modality": spec.query_modality,
+        "splits": list(splits or config["data"].get("splits", [])),
+        "shard_rank": shard_rank,
+        "shard_count": shard_count,
+        "num_saved": 0,
+        "cache_dir": str(cache.cache_root),
+        "records": [],
+    }
+
+    target_context_size = int(spec.context_size or 1)
+    for split in splits or config["data"].get("splits", []):
+        frames = ordered_split_frames(dataset_index, split)
+        frames = _shard_sequence(frames, shard_rank=shard_rank, shard_count=shard_count)
+        desc = f"extract-incremental:{split}"
+        if shard_count > 1:
+            desc = f"{desc}:rank{shard_rank}/{shard_count}"
+        for frame in tqdm(frames, desc=desc):
+            feature_key = build_feature_key(
+                frame.frame_id,
+                spec,
+                data_backend=dataset_index.backend,
+            )
+            if cache.exists(feature_key) and not overwrite:
+                continue
+
+            encoded_outputs = adapter.encode_incremental([frame], spec)
+            encoded = _select_incremental_state(
+                encoded_outputs,
+                context_size=target_context_size,
+                modality=spec.query_modality,
+            )
+            if encoded is None:
+                continue
+            path = save_encoded_feature(
+                cache=cache,
+                feature_key=feature_key,
+                frame=frame,
+                encoded=encoded,
+                token_groups=token_groups,
+            )
+            manifest["num_saved"] += 1
+            manifest["records"].append({"frame_id": frame.frame_id, "path": str(path)})
+
+    if shard_count > 1:
+        manifest_name = f"incremental_manifest.rank{shard_rank:02d}-of-{shard_count:02d}.json"
+    else:
+        manifest_name = "incremental_manifest.json"
     manifest_path = Path(config["report"]["output_dir"]) / "extraction" / manifest_name
     dump_json(manifest_path, manifest)
     return manifest

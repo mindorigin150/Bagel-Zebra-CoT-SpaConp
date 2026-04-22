@@ -12,7 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from experiments.probe.adapters.encoder import ProbeBackboneAdapter
 from experiments.probe.adapters.loader import load_probe_model_bundle
-from experiments.probe.tasks.extraction import extract_joint_features, extract_static_features
+from experiments.probe.tasks.extraction import extract_incremental_features, extract_joint_features, extract_static_features
 from experiments.probe.utils import load_yaml, prepare_runtime_config, write_run_metadata
 
 
@@ -20,7 +20,7 @@ def main() -> None:
     """CLI entry point for static and joint feature extraction."""
     parser = argparse.ArgumentParser(description="Extract static or joint probe features")
     parser.add_argument("--config", default="experiments/probe/configs/default_probe.yaml")
-    parser.add_argument("--mode", choices=("static", "joint"), default="static")
+    parser.add_argument("--mode", choices=("static", "joint", "incremental"), default="static")
     parser.add_argument("--split", default=None)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--context-size", type=int, default=None)
@@ -44,13 +44,22 @@ def main() -> None:
             shard_rank=args.shard_rank,
             shard_count=args.shard_count,
         )
-    else:
+    elif args.mode == "joint":
         split = args.split or config["existence"]["split"]
         extract_joint_features(
             config,
             adapter,
             split=split,
             context_size=args.context_size,
+            overwrite=args.overwrite,
+            shard_rank=args.shard_rank,
+            shard_count=args.shard_count,
+        )
+    else:
+        extract_incremental_features(
+            config,
+            adapter,
+            splits=(args.split,) if args.split else tuple(config["data"].get("splits", [])),
             overwrite=args.overwrite,
             shard_rank=args.shard_rank,
             shard_count=args.shard_count,

@@ -155,78 +155,78 @@ class ProbeBackboneAdapter:
         kv_lens = [0]
         ropes = [0]
         outputs: List[EncodedStates] = []
+        with torch.amp.autocast("cuda", enabled=torch.cuda.is_available(), dtype=torch.bfloat16):
+            if prompt:
+                # Prompt tokens are added once at the beginning and then stay inside
+                # the cache for the remaining incremental steps.
+                generation_input, kv_lens, ropes = model.prepare_prompts(
+                    curr_kvlens=kv_lens,
+                    curr_rope=ropes,
+                    prompts=[prompt],
+                    tokenizer=self.bundle.tokenizer,
+                    new_token_ids=self.bundle.new_token_ids,
+                )
+                generation_input = {
+                    key: value.to(next(model.parameters()).device) if torch.is_tensor(value) else value
+                    for key, value in generation_input.items()
+                }
+                past_key_values = model.forward_cache_update_text(past_key_values, **generation_input)
 
-        if prompt:
-            # Prompt tokens are added once at the beginning and then stay inside
-            # the cache for the remaining incremental steps.
-            generation_input, kv_lens, ropes = model.prepare_prompts(
-                curr_kvlens=kv_lens,
-                curr_rope=ropes,
-                prompts=[prompt],
-                tokenizer=self.bundle.tokenizer,
-                new_token_ids=self.bundle.new_token_ids,
-            )
-            generation_input = {
-                key: value.to(next(model.parameters()).device) if torch.is_tensor(value) else value
-                for key, value in generation_input.items()
-            }
-            past_key_values = model.forward_cache_update_text(past_key_values, **generation_input)
+            for context_size, frame in enumerate(frames, start=1):
+                image = open_frame_image(frame, spec.image_variant)
+                for modality in spec.incremental_order:
+                    if modality == "vit" and spec.use_vit:
+                        # Understanding-side cache update for one incoming view.
+                        generation_input, kv_lens, ropes = model.prepare_vit_images(
+                            curr_kvlens=kv_lens,
+                            curr_rope=ropes,
+                            images=[image],
+                            transforms=self.bundle.vit_transform,
+                            new_token_ids=self.bundle.new_token_ids,
+                        )
+                        generation_input = {
+                            key: value.to(next(model.parameters()).device) if torch.is_tensor(value) else value
+                            for key, value in generation_input.items()
+                        }
+                        past_key_values, payload = model.forward_cache_update_vit(
+                            past_key_values,
+                            intermediate_layer_indices=spec.layer_indices,
+                            return_probe_outputs=True,
+                            **generation_input,
+                        )
+                        payload["metadata"].update(
+                            frame_id=frame.frame_id,
+                            context_size=context_size,
+                            modality=modality,
+                        )
+                        outputs.append(self._to_encoded_states(payload, spec, mode="incremental"))
 
-        for context_size, frame in enumerate(frames, start=1):
-            image = open_frame_image(frame, spec.image_variant)
-            for modality in spec.incremental_order:
-                if modality == "vit" and spec.use_vit:
-                    # Understanding-side cache update for one incoming view.
-                    generation_input, kv_lens, ropes = model.prepare_vit_images(
-                        curr_kvlens=kv_lens,
-                        curr_rope=ropes,
-                        images=[image],
-                        transforms=self.bundle.vit_transform,
-                        new_token_ids=self.bundle.new_token_ids,
-                    )
-                    generation_input = {
-                        key: value.to(next(model.parameters()).device) if torch.is_tensor(value) else value
-                        for key, value in generation_input.items()
-                    }
-                    past_key_values, payload = model.forward_cache_update_vit(
-                        past_key_values,
-                        intermediate_layer_indices=spec.layer_indices,
-                        return_probe_outputs=True,
-                        **generation_input,
-                    )
-                    payload["metadata"].update(
-                        frame_id=frame.frame_id,
-                        context_size=context_size,
-                        modality=modality,
-                    )
-                    outputs.append(self._to_encoded_states(payload, spec, mode="incremental"))
-
-                if modality == "vae" and spec.use_vae:
-                    # Generation-side cache update for the same view.
-                    generation_input, kv_lens, ropes = model.prepare_vae_images(
-                        curr_kvlens=kv_lens,
-                        curr_rope=ropes,
-                        images=[image],
-                        transforms=self.bundle.vae_transform,
-                        new_token_ids=self.bundle.new_token_ids,
-                        timestep=spec.timestep or 0.0,
-                    )
-                    generation_input = {
-                        key: value.to(next(model.parameters()).device) if torch.is_tensor(value) else value
-                        for key, value in generation_input.items()
-                    }
-                    past_key_values, payload = model.forward_cache_update_vae(
-                        self.bundle.vae_model,
-                        past_key_values,
-                        intermediate_layer_indices=spec.layer_indices,
-                        return_probe_outputs=True,
-                        **generation_input,
-                    )
-                    payload["metadata"].update(
-                        frame_id=frame.frame_id,
-                        context_size=context_size,
-                        modality=modality,
-                    )
-                    outputs.append(self._to_encoded_states(payload, spec, mode="incremental"))
+                    if modality == "vae" and spec.use_vae:
+                        # Generation-side cache update for the same view.
+                        generation_input, kv_lens, ropes = model.prepare_vae_images(
+                            curr_kvlens=kv_lens,
+                            curr_rope=ropes,
+                            images=[image],
+                            transforms=self.bundle.vae_transform,
+                            new_token_ids=self.bundle.new_token_ids,
+                            timestep=spec.timestep or 0.0,
+                        )
+                        generation_input = {
+                            key: value.to(next(model.parameters()).device) if torch.is_tensor(value) else value
+                            for key, value in generation_input.items()
+                        }
+                        past_key_values, payload = model.forward_cache_update_vae(
+                            self.bundle.vae_model,
+                            past_key_values,
+                            intermediate_layer_indices=spec.layer_indices,
+                            return_probe_outputs=True,
+                            **generation_input,
+                        )
+                        payload["metadata"].update(
+                            frame_id=frame.frame_id,
+                            context_size=context_size,
+                            modality=modality,
+                        )
+                        outputs.append(self._to_encoded_states(payload, spec, mode="incremental"))
 
         return outputs

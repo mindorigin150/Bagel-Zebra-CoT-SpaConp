@@ -25,12 +25,14 @@ class ExtractionSpec:
     timestep: Optional[float] = 0.0
     pooling: PoolingType = "mean"
     prompt: str = ""
+    protocol_name: str = "default"
     context_size: Optional[int] = None
     use_vit: bool = True
     use_vae: bool = True
     vae_attn_mode: Optional[str] = None
     image_variant: str = "image"
     incremental_order: Tuple[str, ...] = ("vit", "vae")
+    query_modality: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -140,11 +142,18 @@ class FeatureKey:
     # The backend is part of the cache identity so directory-backed and
     # parquet-backed features for the same logical frame never collide.
     data_backend: DataBackend
+    protocol_name: str
     forward_semantics: str
     image_variant: str
     timestep: Optional[float]
     layer_indices: Tuple[int, ...]
     token_groups: Tuple[str, ...]
+    use_vit: bool
+    use_vae: bool
+    vae_attn_mode: Optional[str]
+    incremental_order: Tuple[str, ...]
+    query_modality: Optional[str]
+    prompt_hash: str
     pooling: str
     context_size: Optional[int] = None
     suffix: str = "default"

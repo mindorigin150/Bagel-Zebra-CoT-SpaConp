@@ -1,0 +1,38 @@
+model:
+  model_path: /data2/models/BAGEL-7B-MoT
+  weights_name: model_bf16.safetensors
+  dtype: bfloat16
+  device_map: auto
+  mode: bf16
+
+data:
+  backend: co3d_parquet
+  dataset_root: experiments/probe/datasets/co3d_parquet
+  splits: [test]
+  image_variant: image
+
+extraction:
+  protocol_name: v_to_a_incremental
+  forward_semantics: incremental_cache
+  prompt: ""
+  layer_indices: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25]
+  token_groups: [vae]
+  timestep: 0.0
+  pooling: mean
+  use_vit: true
+  use_vae: true
+  cache_dir: experiments/probe/cache/stage1/v_to_a_incremental/image
+  context_size: 1
+  incremental_order: [vit, vae]
+  query_modality: vae
+
+existence:
+  split: test
+  negative_strategy: same_category
+  hard_negative_limit: 8
+  large_gap_min_deg: 120.0
+  medium_gap_min_deg: 105.0
+  small_gap_max_deg: 55.0
+
+report:
+  output_dir: experiments/probe/reports

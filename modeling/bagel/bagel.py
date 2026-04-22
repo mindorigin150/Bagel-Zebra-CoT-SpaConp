@@ -814,18 +814,28 @@ class Bagel(PreTrainedModel):
         }
 
         extra_inputs = {}
-        if self.use_moe and "vae" in token_index_map:
-            # Understanding tokens are text + optional ViT tokens; generation
-            # tokens are VAE tokens. This mirrors the existing MoT routing.
+        if self.use_moe:
+            # MoT packed training semantics always expect an explicit
+            # understanding index set, even when the current probe protocol
+            # does not include any VAE tokens. For stage-1 protocols:
+            # - V-static: understanding = text/image boundary + optional ViT
+            # - A-static: understanding = text/image boundary only
+            # - VA-joint: understanding = text/image boundary + ViT
+            # In the no-VAE case we simply provide an empty generation index
+            # tensor, matching the regular training path behavior.
             packed_und_token_indexes = token_index_map["text"]
             if "vit" in token_index_map:
                 packed_und_token_indexes = torch.cat(
                     [packed_und_token_indexes, token_index_map["vit"]],
                     dim=0,
                 )
+            packed_gen_token_indexes = token_index_map.get(
+                "vae",
+                packed_und_token_indexes.new_zeros(size=[0], dtype=torch.long),
+            )
             extra_inputs.update(
                 packed_und_token_indexes=packed_und_token_indexes,
-                packed_gen_token_indexes=token_index_map["vae"],
+                packed_gen_token_indexes=packed_gen_token_indexes,
             )
 
         # One-shot probe extraction needs the packed train-style semantics

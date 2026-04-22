@@ -170,7 +170,7 @@ def run_existence_eval(
         splits=(eval_split,),
         backend=config["data"].get("backend"),
     )
-    spec = build_extraction_spec(config, forward_semantics="single_view_static")
+    spec = build_extraction_spec(config)
     cache = get_cache(config)
     split_pairs = build_same_different_pairs(
         dataset_index,
@@ -181,6 +181,7 @@ def run_existence_eval(
     results: dict[str, Any] = {
         "task": "existence",
         "split": eval_split,
+        "protocol_name": spec.protocol_name,
         "forward_semantics": spec.forward_semantics,
         "image_variant": spec.image_variant,
         "gallery_protocol": {

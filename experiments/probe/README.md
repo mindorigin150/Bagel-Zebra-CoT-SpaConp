@@ -45,6 +45,79 @@ experiments/probe/configs/default_probe.yaml
 - 使用 `co3d_parquet`
 - 默认处理 `train / val / test` 三个 split
 
+## 1.1 第一层存在性实验
+
+第一层实验现在已经整理成 5 个 protocol，并且分别提供了 `image` 和 `object_only` 两套 config。
+
+5 个 protocol 分别是：
+
+- `v_static`
+  - 单张图，只输入 `vit_image`
+- `a_static`
+  - 单张图，只输入 `vae_image`
+- `va_joint`
+  - 单张图，同时输入 `vit_image` 和 `vae_image`
+- `v_to_a_incremental`
+  - 先写入 `vit` block，再写入 `vae` block，并且取最后一步的 `vae` hidden states
+- `a_to_v_incremental`
+  - 先写入 `vae` block，再写入 `vit` block，并且取最后一步的 `vit` hidden states
+
+这些 config 在：
+
+```bash
+experiments/probe/configs/stage1
+```
+
+命名规则是：
+
+- `stage1_<protocol>_image.yaml`
+- `stage1_<protocol>_object_only.yaml`
+
+例如：
+
+```bash
+experiments/probe/configs/stage1/stage1_v_static_image.yaml
+experiments/probe/configs/stage1/stage1_a_to_v_incremental_object_only.yaml
+```
+
+这些 stage1 config 有几个固定约束：
+
+- 只跑 `test` split
+- `prompt=""`
+- `timestep=0.0`
+- layer 使用 `[1, 3, 5, ..., 25]`
+- 每个 protocol 和 `image_variant` 都使用独立的 `cache_dir`
+
+因此第一层实验中，不同 protocol 的 cache 不会写到同一个目录里，并且单个 cache 文件名本身也已经包含：
+
+- `protocol_name`
+- `use_vit/use_vae`
+- `incremental_order`
+- `query_modality`
+- `prompt_hash`
+
+也就是说，stage1 这 5 组协议不会互相覆盖 cache。
+
+当前 cache 已经改成分层目录结构，形如：
+
+```bash
+experiments/probe/cache/stage1/v_static/image/
+  backend-co3d_parquet/
+    proto-v_static/
+      variant-image/
+        test/
+          apple/
+            360_37862_72577/
+              frame000097__sem-static__grp-vit__t-0p0__ctx-1__tag-default__h-....pt
+```
+
+也就是说：
+
+- `backend / protocol / image_variant / split / category / sequence` 放在目录层级里
+- 文件名只保留 `frame_name`、少量局部字段和稳定 hash
+
+这样既便于人工查看，也可以避免再次出现“单个文件名过长”的报错。
+
 ## 2. 数据准备
 
 如果你已经有现成的 `co3d_parquet`，可以直接跳到第 3 步。
@@ -103,6 +176,60 @@ extract-static:test
 意思就是：当前正在对 `test` split 做 single-view static feature extraction。
 
 ## 4. 正式运行顺序
+
+### 4.0 第一层实验的推荐运行方式
+
+如果你现在就是要跑第一层实验，优先使用下面这个 bash 脚本：
+
+```bash
+bash experiments/probe/scripts/run_stage1_matrix.sh image
+```
+
+这条命令会按顺序执行 5 个 `image` protocol：
+
+- `v_static`
+- `a_static`
+- `va_joint`
+- `v_to_a_incremental`
+- `a_to_v_incremental`
+
+如果你要跑 `object_only`，执行：
+
+```bash
+bash experiments/probe/scripts/run_stage1_matrix.sh object_only
+```
+
+如果你要两套都跑，执行：
+
+```bash
+bash experiments/probe/scripts/run_stage1_matrix.sh both
+```
+
+这个脚本会依次调用：
+
+- `launch_extract_states.py`
+- `run_existence.py`
+
+并且会自动使用 config 文件名作为 `run_tag`。
+
+默认值是：
+
+- `PYTHON_BIN=/root/miniconda3/envs/bagel_new/bin/python`
+- `GPUS=0,1,2,3,4,5,6,7`
+
+如果你要覆盖它们，可以直接在命令前面传环境变量，例如：
+
+```bash
+PYTHON_BIN=/root/miniconda3/envs/bagel_new/bin/python \
+GPUS=0,1,2,3 \
+bash experiments/probe/scripts/run_stage1_matrix.sh image
+```
+
+注意：
+
+- 前 3 个 protocol 会使用 `--mode static`
+- 后 2 个 protocol 会使用 `--mode incremental`
+- 当前 `small / medium / large` bucket 仍然沿用代码中的 `<=55 / <=105 / >105`
 
 ### 4.1 提取 static features
 
@@ -367,6 +494,16 @@ ModuleNotFoundError: No module named 'experiments'
 
 不要一开始就跑完整个 `train / val / test`。
 
+### 8.5 绘图脚本缺少 matplotlib
+
+如果运行 `plot_existence.py` 时看到类似：
+
+```bash
+ModuleNotFoundError: No module named 'matplotlib'
+```
+
+说明当前环境里还没有安装 `matplotlib`。请切换到已有绘图库的实验环境，或者先在当前环境中安装它。
+
 ## 9. 推荐的最短主线
 
 如果你现在只想先把主线跑通，建议按这个顺序：
@@ -381,3 +518,59 @@ python experiments/probe/scripts/render_report.py --config experiments/probe/con
 ```
 
 如果你先只想确认 extraction 能跑通，就先执行第一条命令即可。
+
+## 10. 绘图
+
+目前 `existence` 的结果可以通过独立脚本生成论文风格的 figure。脚本会读取一个 `image` run，以及一个可选的 `object_only` run，并且输出：
+
+- 每个 metric 一张主图
+- 一张 `image` 与 `object_only` 的背景影响总结图
+- `plot_manifest.json`
+- `best_layers.json`
+
+默认输出目录在：
+
+```bash
+experiments/probe/reports/plots/<plot_run_tag>
+```
+
+### 10.1 只绘制单个 image run
+
+```bash
+python experiments/probe/scripts/plot_existence.py \
+  --report-root-image experiments/probe/reports/<image_run_tag> \
+  --split test
+```
+
+### 10.2 同时比较 image 和 object_only
+
+```bash
+python experiments/probe/scripts/plot_existence.py \
+  --report-root-image experiments/probe/reports/<image_run_tag> \
+  --report-root-object-only experiments/probe/reports/<object_only_run_tag> \
+  --split test
+```
+
+### 10.3 只画指定 metric
+
+```bash
+python experiments/probe/scripts/plot_existence.py \
+  --report-root-image experiments/probe/reports/<image_run_tag> \
+  --report-root-object-only experiments/probe/reports/<object_only_run_tag> \
+  --split test \
+  --metrics recall_at_1 pair_auc positive_negative_gap
+```
+
+脚本会自动完成这些比较：
+
+- 不同 layer 的比较
+- `small / medium / large` view gap 的比较
+- `vit / vae` token 的比较
+- `image / object_only` 的背景影响比较
+
+每张图中都会包含：
+
+- baseline 虚线
+- 最优点高亮
+- 清晰的图例和标题
+- 同时导出的 `pdf` 和 `png`
