@@ -9,7 +9,6 @@ meta:
   tags: ["debug", "objaverse", "minibatch", "bagel", "replay-base", "no-replay"]
 
 model:
-  gen_descriptor_head_type: "hybrid_attn"
   gen_descriptor_num_heads: 8
   gen_descriptor_num_blocks: 1
   gen_descriptor_mlp_ratio: 2.0
