@@ -231,6 +231,49 @@ bash experiments/probe/scripts/run_stage1_matrix.sh image
 - 后 2 个 protocol 会使用 `--mode incremental`
 - 当前 `small / medium / large` bucket 仍然沿用代码中的 `<=55 / <=105 / >105`
 
+### 4.0.1 第一层 cross retrieval 实验
+
+如果你已经运行过上面的第一层实验，可以直接使用已有 cache 计算跨 token family 的 retrieval：
+
+```bash
+bash experiments/probe/scripts/run_stage1_cross_retrieval_matrix.sh image
+```
+
+这条命令会执行 4 个 `image` 实验：
+
+- `static_vit_to_vae`
+  - query 使用 `stage1_v_static_image.yaml` 的 `vit` feature
+  - gallery 使用 `stage1_a_static_image.yaml` 的 `vae` feature
+- `static_vae_to_vit`
+  - query 使用 `stage1_a_static_image.yaml` 的 `vae` feature
+  - gallery 使用 `stage1_v_static_image.yaml` 的 `vit` feature
+- `joint_vit_to_vae`
+  - query 和 gallery 都使用 `stage1_va_joint_image.yaml`
+  - query token group 是 `vit`，gallery token group 是 `vae`
+- `joint_vae_to_vit`
+  - query 和 gallery 都使用 `stage1_va_joint_image.yaml`
+  - query token group 是 `vae`，gallery token group 是 `vit`
+
+如果你要运行 `object_only`，执行：
+
+```bash
+bash experiments/probe/scripts/run_stage1_cross_retrieval_matrix.sh object_only
+```
+
+如果你要两套都运行，执行：
+
+```bash
+bash experiments/probe/scripts/run_stage1_cross_retrieval_matrix.sh both
+```
+
+这一步不会重新提取 feature，只会读取已有的 pooled feature cache。输出会写入：
+
+```bash
+experiments/probe/reports/stage1_cross_<name>_<variant>/cross_retrieval/<name>__test.json
+```
+
+这里的 retrieval 会按 `frame_id` 排除 query 和 gallery 中的同一张图，因此 `vit retrieve vae` 不会只因为同一 frame 的跨 token similarity 高而得到虚高结果。
+
 ### 4.1 提取 static features
 
 这一步是后续大部分实验的前置步骤。
