@@ -1,0 +1,47 @@
+__base__: "v9-replay15-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    Reverse curriculum Stage-2 (candidate A): reasoning-heavy.
+    起点：v9-objaverse-64views-bagel/0003000 (纯 MSE pretrain).
+    数据混合：ThinkTrace 50% + Objaverse 30% + Edit 8% + T2I 7% + VLM 5%.
+    无 SmoothAP / InfoNCE，仅 MSE + CE loss.
+    目的：在保留多视角生成能力的前提下注入空间推理与通用 QA 能力。
+  tags: ["v9-rev-stage2", "reasoning-heavy", "thinktrace", "objaverse", "replay"]
+
+data:
+  dataset_config_file: "./data/configs/v9-rev-stage2-reasoning-heavy.yaml"
+  # 降低 token 配额避免 VAE encode OOM (step 0 已跑通, step 1 在 GPU1 OOM)
+  # 72000 → 56000 留更大余量; 与 expandable_segments 配合
+  expected_num_tokens: 56000
+  max_num_tokens: 60000
+  max_num_tokens_per_sample: 56000
+  prefer_buffer_before: 20000
+
+training:
+  # 必须打开理解分支（VLM + ThinkTrace 都需要）
+  visual_und: true
+
+  # 从 v9/3000 起步：仅加载模型权重，重置 optimizer/scheduler/step
+  # 使用 0003000_clean: 已剔除 4 个 gen_refine_conv.* keys (shape 不兼容当前代码,
+  # 且 gen_smoothap.enabled=false 时这些参数为 dead params, 走随机初始化无影响)
+  auto_resume: true                # 若 checkpoint_dir 已有 ckpt，优先续训本实验
+  resume_from: "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/results/checkpoints_v9-objaverse-64views-bagel/0003000_clean"
+  resume_model_only: true          # 只加载权重，不接 v9 的 optimizer state
+  finetune_from_hf: true           # v9/3000 是 HF 格式 (model.safetensors)
+  finetune_from_ema: false         # v9/3000 没有 ema.safetensors
+
+  # Stage-2 训练规模
+  total_steps: 4000
+  warmup_steps: 100
+  save_every: 400
+  eval_every: 200
+  eval_steps: 15
+
+  checkpoint_dir: "results/checkpoints_v9-rev-stage2-reasoning-heavy-bagel"
+  wandb_name: "bagel_v9-rev-stage2-reasoning-heavy"
+
+# Stage-2 不开 SmoothAP / InfoNCE （继承 base.yaml 的 enabled: false）
+# loss 段不需要 override
+
+# bench 配置继承 v9-replay15 base（after_save 触发，5 个任务全跑）

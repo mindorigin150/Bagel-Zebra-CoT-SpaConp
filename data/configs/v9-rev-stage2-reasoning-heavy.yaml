@@ -1,0 +1,102 @@
+# Reverse curriculum Stage-2 (candidate A): reasoning-heavy + 强生成 replay
+# 起点：v9-objaverse-64views-bagel/0003000 (纯 MSE pretrain，已学到多视角生成能力)
+# 目标：在保留多视角生成能力的前提下，注入空间推理 + 通用 QA 能力
+#
+# Total = 1.00
+#   ThinkTrace          0.50  (CO3D task1+task3, 主任务: spatial reasoning)
+#   Objaverse cond_gen  0.30  (保留多视角生成能力 + 防遗忘)
+#   unified_edit        0.08  (Bagel editing 能力 replay)
+#   t2i_pretrain        0.07  (Bagel T2I 能力 replay)
+#   vlm_sft             0.05  (LLaVA-OneVision 通用 QA replay)
+
+think_trace:
+  # 用已注册的 dataset_name；data_dir 在 ThinkTraceJSONLIterableDataset 内未实际使用
+  # 真实数据来源由下面 jsonl_path_list + image_prefix_dir 提供
+  dataset_names:
+  - co3d_interleaved_cot_dataset_v5.1
+  jsonl_path_list:
+  - "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/task1_v3_train_1_after.jsonl"
+  - "/scratch/by2593/Bagel-Zebra-CoT-SpaConp/datasets/task3_v3_train_1_after.jsonl"
+  num_used_data: null
+  image_prefix_dir: "/scratch/by2593/project/SpaCU/interleaved_co3d_umm_v3"
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+  weight: 0.50
+  is_mandatory: true
+
+objaverse_cond_gen:
+  dataset_names:
+  - objaverse_100k
+  num_used_data: 100000
+  num_cond_views: 1
+  num_gen_views: 1
+  max_cond_views: 4
+  max_gen_views: 4
+  chain_prob: 0.5
+  num_keypoints: 3000
+  poses_path: "datasets/objaverse-1.0-renderings/obj_poses.npy"
+  obj_list_path: "datasets/objaverse-1.0-renderings/100k.txt"
+  tar_dir: "datasets/objaverse-1.0-renderings/objaverse-1.0-renderings-100k"
+  pose_sampling: "greedy"
+  weight: 0.30
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 512
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 512
+    min_image_size: 512
+
+unified_edit:
+  dataset_names:
+  - seed_edit
+  num_used_data:
+  - 100000
+  weight: 0.08
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 1024
+    min_image_size: 512
+  vit_image_transform_args:
+    image_stride: 14
+    max_image_size: 518
+    min_image_size: 224
+
+t2i_pretrain:
+  dataset_names:
+  - text_to_image_2m
+  num_used_data:
+  - 100000
+  weight: 0.07
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 16
+    max_image_size: 1024
+    min_image_size: 512
+
+vlm_sft:
+  dataset_names:
+  - llava_ov_si
+  num_used_data:
+  - 100000
+  shuffle_lines: true
+  shuffle_seed: 0
+  weight: 0.05
+  is_mandatory: true
+  image_transform_args:
+    image_stride: 14
+    max_image_size: 980
+    min_image_size: 378
+    max_pixels: 2007040
+  frame_sampler_args:
+    max_num_frames: 12
+    min_num_frames: 8

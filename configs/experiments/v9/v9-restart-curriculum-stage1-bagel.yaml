@@ -1,0 +1,22 @@
+__base__: "v9-replay15-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    Restart variant D stage-1 warmup.
+    ThinkTrace 70%, Objaverse 30% for spatial reasoning bootstrapping.
+  tags: ["v9-restart", "curriculum", "stage1", "co3d", "spatial"]
+
+data:
+  dataset_config_file: "./data/configs/v9-restart-curriculum-stage1.yaml"
+  expected_num_tokens: 70000
+  max_num_tokens: 74000
+  max_num_tokens_per_sample: 70000
+  prefer_buffer_before: 28000
+
+training:
+  visual_und: false
+  total_steps: 1200
+  save_every: 300
+  auto_resume: true
+  checkpoint_dir: "results/checkpoints_v9-restart-curriculum-bagel"
+  wandb_name: "bagel_v9-restart-curriculum-stage1-bagel"

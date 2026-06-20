@@ -2,6 +2,7 @@ wandb
 __pycache__
 .vscode
 notebooks
+reference
 results
 *.ipynb_checkpoints
 eval_results
@@ -17,3 +18,4 @@ datasets
 scripts/vis/output
 logs
 .claude
+**/__pycache__/

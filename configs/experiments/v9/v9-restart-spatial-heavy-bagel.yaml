@@ -1,0 +1,22 @@
+__base__: "v9-replay15-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    Restart variant A: spatial-heavy 5-way mix.
+    Objaverse 45%, ThinkTrace 40%, SeedEdit 8%, T2I 5%, VLM 2%.
+  tags: ["v9-restart", "spatial-heavy", "co3d", "objaverse", "replay"]
+
+data:
+  dataset_config_file: "./data/configs/v9-restart-spatial-heavy.yaml"
+  expected_num_tokens: 72000
+  max_num_tokens: 76000
+  max_num_tokens_per_sample: 72000
+  prefer_buffer_before: 28000
+
+training:
+  visual_und: true
+  total_steps: 3600
+  save_every: 400
+  auto_resume: true
+  checkpoint_dir: "results/checkpoints_v9-restart-spatial-heavy-bagel"
+  wandb_name: "bagel_v9-restart-spatial-heavy-bagel"

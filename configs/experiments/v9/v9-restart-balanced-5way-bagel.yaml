@@ -1,0 +1,22 @@
+__base__: "v9-replay15-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    Restart variant B: balanced 5-way mix.
+    Objaverse 55%, ThinkTrace 20%, SeedEdit 10%, T2I 10%, VLM 5%.
+  tags: ["v9-restart", "balanced", "co3d", "objaverse", "replay"]
+
+data:
+  dataset_config_file: "./data/configs/v9-restart-balanced-5way.yaml"
+  expected_num_tokens: 72000
+  max_num_tokens: 76000
+  max_num_tokens_per_sample: 72000
+  prefer_buffer_before: 28000
+
+training:
+  visual_und: true
+  total_steps: 3600
+  save_every: 400
+  auto_resume: true
+  checkpoint_dir: "results/checkpoints_v9-restart-balanced-5way-bagel"
+  wandb_name: "bagel_v9-restart-balanced-5way-bagel"

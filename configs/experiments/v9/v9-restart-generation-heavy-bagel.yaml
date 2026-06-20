@@ -1,0 +1,22 @@
+__base__: "v9-replay15-objaverse-64views-bagel.yaml"
+
+meta:
+  description: >-
+    Restart variant C: generation-heavy mix.
+    Objaverse 80%, SeedEdit 8%, T2I 8%, VLM 4%.
+  tags: ["v9-restart", "generation-heavy", "objaverse", "replay"]
+
+data:
+  dataset_config_file: "./data/configs/v9-restart-generation-heavy.yaml"
+  expected_num_tokens: 72000
+  max_num_tokens: 76000
+  max_num_tokens_per_sample: 72000
+  prefer_buffer_before: 28000
+
+training:
+  visual_und: true
+  total_steps: 3600
+  save_every: 400
+  auto_resume: true
+  checkpoint_dir: "results/checkpoints_v9-restart-generation-heavy-bagel"
+  wandb_name: "bagel_v9-restart-generation-heavy-bagel"
